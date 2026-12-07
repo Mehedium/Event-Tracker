@@ -4,11 +4,30 @@ Found while testing. Fixed in batches.
 
 ## Open
 
-(none)
+Queued 2026-12-07 from testing 2.1.0.
+
+**Add sale**
+1. **Field order and no auto-fill.** Boxes are Sale, Profit, Cost (in that order). Each is typed by hand; none fills in from the others.
+2. **Save button full width** of the form row (the space under the margin bar), not a small button at the right.
+3. **Optical balance.** The form sits high and off-centre in a mostly empty page; balance it against the date row and the "No sale yet" chips.
+4. **Saving is slow** (seconds before the form clears). Seen offline: the same-day check waits for the network before the save starts. Check it with the server connected too; save without waiting where possible.
+
+**Warranty log**
+5. **SN gets its own column** where Note is now; Note moves to where the SN line is (under the item name).
+6. **Shop pills all the same width**, whatever the name length.
+7. **Sold / Returned tinted**: green and red tint or gradient on the active one so marked rows stand apart from unmarked ones.
+8. **Date and time picker** in Add item / Edit item instead of the typed "YYYY-MM-DD HH:MM" field. Defaults to the current date and time.
+9. **Confirm before delete.**
+10. **Confirm switching Sold ↔ Returned** (either direction).
+11. **Honest status toasts** for every action, reporting what the database actually did: "#2051 marked as sold", "#2051 unmarked", "#2051 deleted", and the real error if it failed or was only queued.
+
+**Everywhere**
+12. **Page tab order:** Add sale, Warranty log, Events (Add sale leftmost, Warranty log in the middle).
+13. **Tinted toasts by kind:** green for done/affirmative, red for deletions, grey for neutral, as a tint or gradient. Must look right in light and dark themes (asked for explicitly, so this overrides the general "plain card" rule).
 
 ## Queued changes: going public
 
-Decided 2026-12-07. Items 1–8 done 2026-12-07 (fresh single-commit history force-pushed, tags v1.0.0/v2.0.0 re-pointed at it, repo public); 9 is the v2.1.0 release. The repo goes public with a fresh history so updates need no token.
+Decided 2026-12-07. Items 1–8 done 2026-12-07 (fresh single-commit history force-pushed, tags v1.0.0/v2.0.0 re-pointed at it, repo public); 9 done: v2.1.0 published 2026-12-07 from GitHub Actions; v2.0.0 installs find it anonymously (same repo and asset names). The repo goes public with a fresh history so updates need no token.
 
 1. **"PM Computers" out of the UI.** Add a "Business name" field in Settings (stored in settings, not the db), shown in the window title and top bar. Blank shows "Event Tracker". Keep "PMCET" everywhere it is: internal names, release asset names, the repo name, and the settings folder `com.pmcomputers.eventtracker` (not visible to users).
 2. **No default shops.** New databases start empty instead of Real View, Reliable Bazar, Confident, PM Computers. Existing databases keep their shops. Update the tests and `scripts/seed_test_data.py` to match.
