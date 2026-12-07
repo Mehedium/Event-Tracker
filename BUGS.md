@@ -8,7 +8,7 @@ Found while testing. Fixed in batches.
 
 ## Queued changes: going public
 
-Decided 2026-12-07. Items 1–7 done 2026-12-07; 8 and 9 wait for the go-ahead on the history replacement. The repo goes public with a fresh history so updates need no token.
+Decided 2026-12-07. Items 1–8 done 2026-12-07 (fresh single-commit history force-pushed, tags v1.0.0/v2.0.0 re-pointed at it, repo public); 9 is the v2.1.0 release. The repo goes public with a fresh history so updates need no token.
 
 1. **"PM Computers" out of the UI.** Add a "Business name" field in Settings (stored in settings, not the db), shown in the window title and top bar. Blank shows "Event Tracker". Keep "PMCET" everywhere it is: internal names, release asset names, the repo name, and the settings folder `com.pmcomputers.eventtracker` (not visible to users).
 2. **No default shops.** New databases start empty instead of Real View, Reliable Bazar, Confident, PM Computers. Existing databases keep their shops. Update the tests and `scripts/seed_test_data.py` to match.
