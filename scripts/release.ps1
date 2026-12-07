@@ -32,7 +32,10 @@ $text = [regex]::Replace($text, '(?m)^version\s*=\s*"[^"]+"', "version = `"$Vers
 Push-Location app
 try {
   # Keep Cargo.lock in step so the CI build (--locked) doesn't need to change it.
+  # cargo reports on stderr; Windows PowerShell would treat that as an error here.
+  $ErrorActionPreference = "Continue"
   cargo update -p event-tracker --offline 2>$null | Out-Null
+  $ErrorActionPreference = "Stop"
   if (-not $SkipChecks) {
     cargo clippy --all-targets --locked -- -D warnings
     if ($LASTEXITCODE -ne 0) { throw "clippy failed; fix it or rerun with -SkipChecks." }
