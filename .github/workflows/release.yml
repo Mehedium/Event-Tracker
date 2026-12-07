@@ -1,0 +1,106 @@
+name: Release
+
+# Every push and pull request runs the checks (clippy, tests, build).
+# Push a tag like v2.1.0 (scripts/release.ps1 does it for you) and this also builds the
+# Windows exe and publishes it as a GitHub release. Installed apps pick it up from there.
+# The app is pure Rust (app/): no Node, no WebView.
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build, e.g. v2.1.0"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+
+      - name: Clippy
+        working-directory: app
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Tests (DB layer against copies of real tracker.db files)
+        working-directory: app
+        run: cargo test --locked
+
+  release:
+    needs: check
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+
+      - name: Check the tag matches the app version
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path app/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          if ($env:TAG.TrimStart('vV') -ne $ver) { throw "Tag $env:TAG doesn't match version $ver in app/Cargo.toml." }
+          "VERSION=$ver" >> $env:GITHUB_ENV
+
+      - name: Build
+        working-directory: app
+        env:
+          PMCET_REPO: ${{ github.repository }}
+        run: cargo build --release --locked
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Force release
+          $exe = "app/target/release/EventTracker.exe"
+          Copy-Item $exe "$out/PMCET-Single-win64.exe"
+          # The zip holds only the exe, never a database: unpacking it over an install keeps the data.
+          $stage = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/zip"
+          Copy-Item $exe "$stage/EventTracker.exe"
+          Compress-Archive -Path "$stage/*" -DestinationPath "$out/PMCET-Portable-win64.zip" -CompressionLevel Optimal
+          $sums = Get-ChildItem $out -File | Where-Object Name -ne SHA256SUMS.txt | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          }
+          [IO.File]::WriteAllText("$out/SHA256SUMS.txt", ($sums -join "`n") + "`n")
+          Get-ChildItem $out | Format-Table Name, Length
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-ChildItem release -File | ForEach-Object FullName
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG @files --clobber
+          } else {
+            gh release create $env:TAG @files --title "PMCET $env:VERSION" --generate-notes --verify-tag
+          }

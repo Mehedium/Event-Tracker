@@ -1,0 +1,742 @@
+//! The portal thread. It owns the Firestore client, the sign-in and the cache; the UI sends
+//! `PCmd`s and gets a fresh `PortalModel` back after every change.
+//!
+//! Sync (no polling; the UI asks on start, on opening a page, before saves and on focus):
+//! - First time, after Shift+click, or weekly: a full read of `sales`, `product_tracker` and
+//!   `shops`, anchored at the newest `audit_log` row's server timestamp.
+//! - Otherwise: `audit_log where timestamp > anchor − 10 min`, de-duplicated by audit id.
+//!   Per document, a final delete drops it from the cache (no read); anything else re-fetches
+//!   just that document. Rows this app wrote itself are skipped.
+//!
+//! Every write is one atomic commit: the document plus the `audit_log` row the web portal
+//! writes for the same action. Edits carry Firestore's `updateTime` precondition. With no
+//! connection a write is applied to the cache, queued, and sent on the next sync.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use chrono::NaiveDateTime;
+use crossbeam_channel::{Receiver, Sender};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+
+use super::auth::{self, Session};
+use super::cache::Cache;
+use super::fs::{self, Doc, Fs, FsError, Pre, Write};
+use super::model::{self, PortalModel, Product, Sale};
+use super::{now_millis, AUDIT, PRODUCTS, SALES, SHOPS};
+use crate::settings::PortalSettings;
+
+pub enum PCmd {
+    Configure(PortalSettings),
+    SignIn,
+    SignedIn(Result<Session, String>),
+    SignOut,
+    Sync { full: bool },
+    /// Sync, then report the sales already saved for `date`.
+    CheckDay { tag: u64, date: String },
+    Write { tag: u64, w: PWrite },
+}
+
+/// A change. Ids are made by the caller, so an undo can name the document at once.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op")]
+pub enum PWrite {
+    CreateSale { id: String, date: String, sale: f64, cost: f64, profit: f64 },
+    /// `base`: the `updateTime` the edit started from ("" = no precondition).
+    UpdateSale { id: String, base: String, date: String, sale: f64, cost: f64, profit: f64 },
+    DeleteSale { id: String },
+    /// `when`: "%Y-%m-%dT%H:%M" shop time.
+    CreateProduct { id: String, track_num: Option<i64>, shop: String, desc: String, sn: String, note: String, when: String },
+    UpdateProduct { id: String, base: String, shop: String, desc: String, sn: String, note: String, when: String },
+    SetStatus { id: String, status: String },
+    DeleteProduct { id: String },
+    /// Put a deleted document back exactly as it was (undo).
+    Restore { coll: String, id: String, fields: Map<String, Value> },
+}
+
+#[derive(Debug)]
+pub struct WriteOk {
+    pub id: String,
+    /// Saved locally, not sent yet.
+    pub queued: bool,
+    pub track_num: Option<i64>,
+    /// The document as it was before the write (for undo).
+    pub before: Option<Map<String, Value>>,
+}
+
+#[derive(Debug)]
+pub enum WriteErr {
+    /// Someone changed it on the web first: their version.
+    Conflict(Doc),
+    Deleted,
+    Failed(String),
+}
+
+pub enum PMsg {
+    Model(Arc<PortalModel>),
+    Done { tag: u64, result: Result<WriteOk, WriteErr> },
+    Day { tag: u64, date: String, existing: Vec<Sale> },
+    Notice(String),
+}
+
+#[derive(Clone)]
+pub struct Handle {
+    tx: Sender<PCmd>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Handle {
+    pub fn send(&self, c: PCmd) {
+        if matches!(c, PCmd::SignIn) {
+            self.cancel.store(false, Ordering::Relaxed);
+        }
+        let _ = self.tx.send(c);
+    }
+    pub fn cancel_sign_in(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+pub fn spawn(data_dir: PathBuf, out: Sender<crate::Msg>) -> Handle {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let h = Handle { tx: tx.clone(), cancel: cancel.clone() };
+    std::thread::Builder::new()
+        .name("portal".into())
+        .spawn(move || {
+            let mut w = W { cfg: PortalSettings::default(), fs: None, cache: None, session: None, data_dir, out, me: tx, cancel, st: Status::default() };
+            w.run(rx);
+        })
+        .ok();
+    h
+}
+
+#[derive(Default)]
+struct Status {
+    syncing: bool,
+    error: Option<String>,
+    synced_at: Option<i64>,
+    signing_in: bool,
+}
+
+struct W {
+    cfg: PortalSettings,
+    fs: Option<Fs>,
+    cache: Option<Cache>,
+    session: Option<Session>,
+    data_dir: PathBuf,
+    out: Sender<crate::Msg>,
+    me: Sender<PCmd>,
+    cancel: Arc<AtomicBool>,
+    st: Status,
+}
+
+/// A document's fields as plain JSON.
+type Fields = Map<String, Value>;
+
+const OVERLAP_MS: i64 = 10 * 60 * 1000;
+const WEEK_MS: i64 = 7 * 24 * 3600 * 1000;
+
+fn ts_millis(rfc: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(rfc).ok().map(|d| d.timestamp_millis())
+}
+
+fn rfc(millis: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(millis).unwrap_or_default().to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+}
+
+fn obj(v: Value) -> Map<String, Value> {
+    match v {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    }
+}
+
+fn pick(m: &Map<String, Value>, keys: &[&str]) -> Map<String, Value> {
+    keys.iter().map(|k| (k.to_string(), m.get(*k).cloned().unwrap_or(Value::Null))).collect()
+}
+
+fn pct(sale: f64, profit: f64) -> f64 {
+    if sale > 0.0 {
+        profit / sale
+    } else {
+        0.0
+    }
+}
+
+impl W {
+    fn run(&mut self, rx: Receiver<PCmd>) {
+        while let Ok(c) = rx.recv() {
+            match c {
+                PCmd::Configure(cfg) => self.configure(cfg),
+                PCmd::SignIn => self.sign_in(),
+                PCmd::SignedIn(r) => {
+                    self.st.signing_in = false;
+                    match r {
+                        Ok(s) => {
+                            self.session = Some(s);
+                            self.st.error = None;
+                            self.sync(false);
+                        }
+                        Err(e) => {
+                            self.st.error = Some(e);
+                            self.publish();
+                        }
+                    }
+                }
+                PCmd::SignOut => {
+                    Session::forget(&self.cfg);
+                    self.session = None;
+                    if let Some(c) = &self.cache {
+                        c.wipe();
+                    }
+                    self.st = Status::default();
+                    self.publish();
+                }
+                PCmd::Sync { full } => self.sync(full),
+                PCmd::CheckDay { tag, date } => {
+                    self.sync(false);
+                    let existing = self.cache.as_ref().map(|c| c.all(SALES).iter().map(|(d, p)| Sale::from_doc(d, *p)).filter(|s| s.date == date).collect()).unwrap_or_default();
+                    self.send(PMsg::Day { tag, date, existing });
+                }
+                PCmd::Write { tag, w } => {
+                    let result = self.write(w);
+                    self.publish();
+                    self.send(PMsg::Done { tag, result });
+                }
+            }
+        }
+    }
+
+    fn send(&self, m: PMsg) {
+        let _ = self.out.send(crate::Msg::Portal(m));
+        crate::wake();
+    }
+
+    fn configure(&mut self, cfg: PortalSettings) {
+        let same_project = cfg.project_id.trim() == self.cfg.project_id.trim();
+        let same_auth = same_project && cfg.api_key.trim() == self.cfg.api_key.trim();
+        self.cfg = cfg;
+        if !self.cfg.configured() || !self.cfg.enabled {
+            self.fs = None;
+            self.session = None;
+            self.publish();
+            return;
+        }
+        if self.cache.is_none() {
+            match Cache::open(&self.data_dir.join("portal_cache.db")) {
+                Ok(c) => self.cache = Some(c),
+                Err(e) => {
+                    self.st.error = Some(format!("Couldn't open portal_cache.db: {e}"));
+                    self.publish();
+                    return;
+                }
+            }
+        }
+        let project = self.cfg.project_id.trim().to_string();
+        if let Some(c) = &self.cache {
+            if c.meta("project").as_deref() != Some(project.as_str()) {
+                c.wipe();
+                c.set_meta("project", &project);
+            }
+        }
+        if self.fs.is_none() || !same_project {
+            self.fs = Some(Fs::new(&project));
+        }
+        if self.session.is_none() || !same_auth {
+            self.session = Session::load(&self.cfg);
+        }
+        self.publish();
+        if self.session.is_some() {
+            self.sync(false);
+        }
+    }
+
+    fn sign_in(&mut self) {
+        if self.st.signing_in {
+            return;
+        }
+        self.st.signing_in = true;
+        self.st.error = None;
+        self.publish();
+        let (cfg, me, cancel) = (self.cfg.clone(), self.me.clone(), self.cancel.clone());
+        std::thread::Builder::new()
+            .name("portal-sign-in".into())
+            .spawn(move || {
+                let r = auth::sign_in(&cfg, cancel);
+                let _ = me.send(PCmd::SignedIn(r));
+            })
+            .ok();
+    }
+
+    fn token(&mut self) -> Result<String, FsError> {
+        let s = self.session.as_mut().ok_or_else(|| FsError::Auth("not signed in".into()))?;
+        s.id_token(&self.cfg).map_err(|e| if auth::is_offline(&e) { FsError::Offline(e) } else { FsError::Auth(e) })
+    }
+
+    fn publish(&self) {
+        let mut m = PortalModel {
+            account: self.session.as_ref().map(|s| s.account.clone()),
+            syncing: self.st.syncing,
+            synced_at: self.st.synced_at,
+            error: self.st.error.clone(),
+            signing_in: self.st.signing_in,
+            ..Default::default()
+        };
+        if let (Some(c), true) = (&self.cache, self.session.is_some()) {
+            m.loaded = c.meta("anchor").is_some();
+            m.synced_at = m.synced_at.or(c.meta_i64("synced_at"));
+            m.sales = c.all(SALES).iter().map(|(d, p)| Sale::from_doc(d, *p)).collect();
+            m.sales.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.id.cmp(&b.id)));
+            m.products = c.all(PRODUCTS).iter().map(|(d, p)| Product::from_doc(d, *p)).collect();
+            m.products.sort_by(|a, b| b.track_num.cmp(&a.track_num).then_with(|| b.date_iso.cmp(&a.date_iso)));
+            let mut names: Vec<String> = c.all(SHOPS).iter().filter_map(|(d, _)| d.fields.get("name").and_then(Value::as_str).map(str::to_owned)).collect();
+            names.sort_by_key(|n| n.to_lowercase());
+            m.shops = model::unified_shops(names.into_iter());
+            m.off_days = c.meta("off_days").and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok()).unwrap_or_default().into_iter().collect();
+            m.queued = c.queued();
+        }
+        self.send(PMsg::Model(Arc::new(m)));
+    }
+
+    // ── Sync ──
+
+    fn sync(&mut self, full: bool) {
+        if self.session.is_none() || self.fs.is_none() || self.cache.is_none() {
+            return;
+        }
+        self.st.syncing = true;
+        self.publish();
+        let r = self.sync_inner(full);
+        self.st.syncing = false;
+        match r {
+            Ok(()) => {
+                self.st.error = None;
+                let now = now_millis();
+                self.st.synced_at = Some(now);
+                if let Some(c) = &self.cache {
+                    c.set_meta("synced_at", &now.to_string());
+                }
+            }
+            Err(e) => {
+                if let FsError::Auth(_) = e {
+                    if let Some(s) = &mut self.session {
+                        s.invalidate();
+                    }
+                }
+                self.st.error = Some(match e {
+                    FsError::Offline(_) => "No connection".to_string(),
+                    FsError::Auth(m) => format!("Sign in again ({m})"),
+                    other => other.to_string(),
+                });
+            }
+        }
+        self.publish();
+    }
+
+    fn sync_inner(&mut self, full: bool) -> Result<(), FsError> {
+        let token = self.token()?;
+        self.flush(&token)?;
+        let (fs, cache) = (self.fs.as_ref().unwrap(), self.cache.as_mut().unwrap());
+        let now = now_millis();
+        let anchor = cache.meta("anchor");
+        let stale = cache.meta_i64("last_full").is_none_or(|t| now - t > WEEK_MS);
+        if full || anchor.is_none() || stale {
+            // Anchor first, so changes made during the read are picked up by the next delta.
+            let latest = fs.run_query(&token, fs::audit_latest())?;
+            let anchor = latest.first().and_then(|d| d.fields.get("timestamp")).and_then(|t| t.get("$ts")).and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| rfc(now));
+            let sales = fs.list_all(&token, SALES)?;
+            let products = fs.list_all(&token, PRODUCTS)?;
+            let shops = fs.list_all(&token, SHOPS)?;
+            cache.replace_all(SALES, &sales);
+            cache.replace_all(PRODUCTS, &products);
+            cache.replace_all(SHOPS, &shops);
+            cache.set_meta("anchor", &anchor);
+            cache.set_meta("last_full", &now.to_string());
+            cache.set_meta("off_days_at", "0");
+        } else if let Some(anchor) = anchor {
+            let mut since = ts_millis(&anchor).unwrap_or(now) - OVERLAP_MS;
+            let mut newest = ts_millis(&anchor).unwrap_or(0);
+            // doc → last action, in timestamp order.
+            let mut last: HashMap<(&'static str, String), String> = HashMap::new();
+            loop {
+                let rows = fs.run_query(&token, fs::audit_since(&rfc(since), 300))?;
+                let n = rows.len();
+                for r in &rows {
+                    let ts = r.fields.get("timestamp").and_then(|t| t.get("$ts")).and_then(Value::as_str).and_then(ts_millis).unwrap_or(since);
+                    newest = newest.max(ts);
+                    since = since.max(ts);
+                    if cache.seen(&r.id) {
+                        continue;
+                    }
+                    cache.mark_seen(&r.id, ts);
+                    let coll = match r.fields.get("entityType").and_then(Value::as_str) {
+                        Some("sale") => SALES,
+                        Some("product") => PRODUCTS,
+                        _ => continue,
+                    };
+                    let Some(id) = r.fields.get("entityId").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
+                    let action = r.fields.get("action").and_then(Value::as_str).unwrap_or("update").to_string();
+                    last.insert((coll, id.to_string()), action);
+                }
+                if n < 300 {
+                    break;
+                }
+            }
+            for coll in [SALES, PRODUCTS] {
+                let mut fetch = Vec::new();
+                for ((c, id), action) in &last {
+                    if *c != coll || cache.get(coll, id).is_some_and(|(_, pending)| pending) {
+                        continue;
+                    }
+                    if action == "delete" {
+                        cache.remove(coll, id);
+                    } else {
+                        fetch.push(id.clone());
+                    }
+                }
+                if !fetch.is_empty() {
+                    let (found, missing) = fs.batch_get(&token, coll, &fetch)?;
+                    for d in &found {
+                        cache.put(coll, d, false);
+                    }
+                    for id in &missing {
+                        cache.remove(coll, id);
+                    }
+                }
+            }
+            cache.set_meta("anchor", &rfc(newest));
+            cache.prune_seen(newest - 2 * OVERLAP_MS);
+        }
+        // Store off days (for the missing-days warning): at most every 6 hours.
+        if cache.meta_i64("off_days_at").is_none_or(|t| now - t > 6 * 3600 * 1000) {
+            if let Ok(doc) = fs.get(&token, "settings", "store_off_days") {
+                let days: Vec<String> = doc
+                    .and_then(|d| d.fields.get("offDays").and_then(Value::as_array).cloned())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|o| o.as_str().map(str::to_owned).or_else(|| o.get("date").and_then(Value::as_str).map(str::to_owned)))
+                    .collect();
+                cache.set_meta("off_days", &serde_json::to_string(&days).unwrap_or_default());
+                cache.set_meta("off_days_at", &now.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// Send queued offline writes, oldest first. Stops (Err) while still offline.
+    fn flush(&mut self, token: &str) -> Result<(), FsError> {
+        let queue = self.cache.as_ref().map(|c| c.queue()).unwrap_or_default();
+        for (seq, op) in queue {
+            let Ok(w) = serde_json::from_value::<PWrite>(op) else {
+                self.cache.as_ref().unwrap().dequeue(seq);
+                continue;
+            };
+            let label = describe(&w);
+            match self.exec(token, w.clone()) {
+                Ok(ok) => {
+                    self.cache.as_ref().unwrap().dequeue(seq);
+                    if let (PWrite::CreateProduct { track_num: Some(asked), .. }, Some(got)) = (&w, ok.track_num) {
+                        if *asked != got {
+                            self.send(PMsg::Notice(format!("#{asked} was taken on the web, saved as #{got}")));
+                        }
+                    }
+                }
+                Err(FsError::Offline(m)) => return Err(FsError::Offline(m)),
+                Err(e) => {
+                    self.cache.as_ref().unwrap().dequeue(seq);
+                    self.refetch(token, &w);
+                    let why = match e {
+                        FsError::Conflict => "it changed on the web".to_string(),
+                        FsError::NotFound => "it was deleted on the web".to_string(),
+                        other => other.to_string(),
+                    };
+                    self.send(PMsg::Notice(format!("An offline change to {label} wasn't sent: {why}")));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn refetch(&self, token: &str, w: &PWrite) {
+        let (coll, id) = target(w);
+        let (Some(fs), Some(c)) = (&self.fs, &self.cache) else { return };
+        match fs.get(token, coll, &id) {
+            Ok(Some(d)) => c.put(coll, &d, false),
+            Ok(None) => c.remove(coll, &id),
+            Err(_) => {}
+        }
+    }
+
+    // ── Writes ──
+
+    fn write(&mut self, w: PWrite) -> Result<WriteOk, WriteErr> {
+        if self.session.is_none() || self.cache.is_none() {
+            return Err(WriteErr::Failed("Not signed in to the portal.".into()));
+        }
+        // Sync first (skip when it just ran), so conflicts and same-day entries are current.
+        let fresh = self.st.synced_at.is_some_and(|t| now_millis() - t < 15_000);
+        if !fresh {
+            self.sync(false);
+        }
+        // An edit that started from an older version than the cache now holds.
+        if let PWrite::UpdateSale { id, base, .. } | PWrite::UpdateProduct { id, base, .. } = &w {
+            let coll = target(&w).0;
+            match self.cache.as_ref().unwrap().get(coll, id) {
+                None => return Err(WriteErr::Deleted),
+                Some((d, _)) if !base.is_empty() && !d.update_time.is_empty() && d.update_time != *base => return Err(WriteErr::Conflict(d)),
+                _ => {}
+            }
+        }
+        let token = match self.token() {
+            Ok(t) => t,
+            Err(FsError::Offline(_)) => return Ok(self.queue_locally(w)),
+            Err(e) => return Err(WriteErr::Failed(e.to_string())),
+        };
+        let before = {
+            let (coll, id) = target(&w);
+            self.cache.as_ref().unwrap().get(coll, &id).map(|(d, _)| d.fields)
+        };
+        match self.exec(&token, w.clone()) {
+            Ok(mut ok) => {
+                ok.before = before;
+                Ok(ok)
+            }
+            Err(FsError::Offline(_)) => Ok(self.queue_locally(w)),
+            Err(FsError::Conflict) | Err(FsError::NotFound) => {
+                let (coll, id) = target(&w);
+                match self.fs.as_ref().unwrap().get(&token, coll, &id) {
+                    Ok(Some(d)) => {
+                        self.cache.as_ref().unwrap().put(coll, &d, false);
+                        Err(WriteErr::Conflict(d))
+                    }
+                    Ok(None) => {
+                        self.cache.as_ref().unwrap().remove(coll, &id);
+                        Err(WriteErr::Deleted)
+                    }
+                    Err(e) => Err(WriteErr::Failed(e.to_string())),
+                }
+            }
+            Err(e) => Err(WriteErr::Failed(e.to_string())),
+        }
+    }
+
+    fn author(&self) -> String {
+        self.session.as_ref().map(|s| s.account.author()).unwrap_or_else(|| "Authorized User".into())
+    }
+
+    /// The document fields a write produces, from the cache's current copy.
+    fn fields_for(&self, w: &PWrite) -> (Option<Fields>, Option<Fields>) {
+        let c = self.cache.as_ref().unwrap();
+        let (coll, id) = target(w);
+        let cur = c.get(coll, &id).map(|(d, _)| d.fields);
+        let author = self.author();
+        let after = match w {
+            PWrite::CreateSale { date, sale, cost, profit, .. } => Some(obj(json!({
+                "date": date, "sale": sale, "profit": profit, "cost": cost, "profitPct": pct(*sale, *profit), "enteredBy": author
+            }))),
+            PWrite::UpdateSale { date, sale, cost, profit, .. } => {
+                Some(obj(json!({ "date": date, "sale": sale, "profit": profit, "cost": cost, "profitPct": pct(*sale, *profit) })))
+            }
+            PWrite::CreateProduct { shop, desc, sn, note, when, .. } | PWrite::UpdateProduct { shop, desc, sn, note, when, .. } => {
+                let dt = NaiveDateTime::parse_from_str(when, "%Y-%m-%dT%H:%M").unwrap_or_else(|_| super::shop_now());
+                let (date_label, time_label) = model::date_time_labels(dt);
+                Some(obj(json!({
+                    "shop": shop.trim(), "desc": desc.trim(), "sn": sn.trim(), "note": note.trim(),
+                    "dateLabel": date_label, "timeLabel": time_label, "dateISO": dt.format("%Y-%m-%d").to_string(), "enteredBy": author
+                })))
+            }
+            PWrite::SetStatus { status, .. } => {
+                Some(obj(json!({ "status": status, "soldAtMillis": if status == "sold" { json!(now_millis()) } else { Value::Null } })))
+            }
+            PWrite::Restore { fields, .. } => Some(fields.clone()),
+            PWrite::DeleteSale { .. } | PWrite::DeleteProduct { .. } => None,
+        };
+        (cur, after)
+    }
+
+    fn queue_locally(&mut self, w: PWrite) -> WriteOk {
+        let (coll, id) = target(&w);
+        let (cur, after) = self.fields_for(&w);
+        let mut w = w;
+        let mut track = None;
+        let c = self.cache.as_ref().unwrap();
+        match (&mut w, after) {
+            (PWrite::DeleteSale { .. } | PWrite::DeleteProduct { .. }, _) => c.remove(coll, &id),
+            (PWrite::CreateProduct { track_num, .. }, Some(mut f)) => {
+                let n = track_num.unwrap_or_else(|| model::next_track_num(c.all(PRODUCTS).iter().map(|(d, _)| Product::from_doc(d, false).track_num)));
+                *track_num = Some(n);
+                track = Some(n);
+                f.insert("trackNum".into(), json!(n));
+                f.insert("status".into(), json!("unmarked"));
+                f.insert("soldAtMillis".into(), Value::Null);
+                f.insert("createdAtMillis".into(), json!(now_millis()));
+                c.put(coll, &Doc { id: id.clone(), fields: f, update_time: String::new() }, true);
+            }
+            (_, Some(f)) => {
+                let mut merged = cur.clone().unwrap_or_default();
+                merged.extend(f);
+                let ut = c.get(coll, &id).map(|(d, _)| d.update_time).unwrap_or_default();
+                c.put(coll, &Doc { id: id.clone(), fields: merged, update_time: ut }, true);
+            }
+            _ => {}
+        }
+        c.enqueue(&serde_json::to_value(&w).unwrap_or_default());
+        WriteOk { id, queued: true, track_num: track, before: cur }
+    }
+
+    /// Sends one write (and its audit row) as a single commit, then updates the cache.
+    fn exec(&self, token: &str, w: PWrite) -> Result<WriteOk, FsError> {
+        let (coll, id) = target(&w);
+        let (cur, after) = self.fields_for(&w);
+        let author = self.author();
+        let audit_id = super::auto_id();
+        let fs = self.fs.as_ref().unwrap();
+        let audit = |entity: &str, action: &str, before: Value, after: Value| Write::Set {
+            coll: AUDIT,
+            id: audit_id.clone(),
+            fields: obj(json!({
+                "entityType": entity, "entityId": id, "action": action, "before": before, "after": after,
+                "author": author, "timestampMillis": now_millis()
+            })),
+            mask: None,
+            server_time: vec!["timestamp"],
+            pre: Pre::None,
+        };
+        let entity = if coll == SALES { "sale" } else { "product" };
+        let opt = |m: &Option<Map<String, Value>>| m.clone().map(Value::Object).unwrap_or(Value::Null);
+        let mut track = None;
+        let (writes, new_fields): (Vec<Write>, Option<Map<String, Value>>) = match &w {
+            PWrite::CreateSale { .. } => {
+                let f = after.clone().unwrap_or_default();
+                (
+                    vec![
+                        Write::Set { coll, id: id.clone(), fields: f.clone(), mask: None, server_time: vec!["createdAt"], pre: Pre::Missing },
+                        audit(entity, "create", Value::Null, Value::Object(f.clone())),
+                    ],
+                    Some(f),
+                )
+            }
+            PWrite::UpdateSale { base, .. } | PWrite::UpdateProduct { base, .. } => {
+                let f = after.clone().unwrap_or_default();
+                let mask: Vec<String> = f.keys().cloned().collect();
+                let before = cur.as_ref().map(|c| {
+                    if coll == SALES {
+                        pick(c, &["date", "sale", "profit", "cost", "profitPct", "enteredBy"])
+                    } else {
+                        pick(c, &["shop", "desc", "sn", "note", "status", "trackNum", "dateLabel", "timeLabel"])
+                    }
+                });
+                let mut audit_after = f.clone();
+                if coll == SALES {
+                    // Like the web portal: the audit keeps who entered it.
+                    let by = cur.as_ref().and_then(|c| c.get("enteredBy")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| author.clone());
+                    audit_after.insert("enteredBy".into(), json!(by));
+                }
+                let pre = if base.is_empty() { Pre::Exists } else { Pre::UpdateTime(base.clone()) };
+                let mut merged = cur.clone().unwrap_or_default();
+                merged.extend(f.clone());
+                (vec![Write::Set { coll, id: id.clone(), fields: f, mask: Some(mask), server_time: vec![], pre }, audit(entity, "update", opt(&before), Value::Object(audit_after))], Some(merged))
+            }
+            PWrite::CreateProduct { track_num, .. } => {
+                let products = self.cache.as_ref().unwrap().all(PRODUCTS);
+                let mut used: Vec<i64> = products.iter().filter(|(d, _)| d.id != id).map(|(d, _)| Product::from_doc(d, false).track_num).collect();
+                let mut n = track_num.unwrap_or_else(|| model::next_track_num(used.iter().copied()));
+                // Confirm on the server, so two devices never take the same number.
+                while !fs.run_query(token, fs::track_num_taken(n))?.is_empty() {
+                    used.push(n);
+                    n = model::next_track_num(used.iter().copied());
+                }
+                track = Some(n);
+                let mut f = after.clone().unwrap_or_default();
+                f.insert("status".into(), json!("unmarked"));
+                f.insert("soldAtMillis".into(), Value::Null);
+                f.insert("trackNum".into(), json!(n));
+                f.insert("createdAtMillis".into(), json!(now_millis()));
+                (
+                    vec![
+                        Write::Set { coll, id: id.clone(), fields: f.clone(), mask: None, server_time: vec!["createdAt"], pre: Pre::Missing },
+                        audit(entity, "create", Value::Null, Value::Object(f.clone())),
+                    ],
+                    Some(f),
+                )
+            }
+            PWrite::SetStatus { status, .. } => {
+                let f = after.clone().unwrap_or_default();
+                let c = cur.clone().unwrap_or_default();
+                let ctx = |st: Value| {
+                    let mut m = pick(&c, &["desc", "sn", "shop", "trackNum"]);
+                    m.insert("status".into(), st);
+                    Value::Object(m)
+                };
+                let prev = c.get("status").cloned().filter(|v| v.is_string()).unwrap_or(json!("unmarked"));
+                let mut merged = c.clone();
+                merged.extend(f.clone());
+                (
+                    vec![
+                        Write::Set { coll, id: id.clone(), fields: f.clone(), mask: Some(vec!["status".into(), "soldAtMillis".into()]), server_time: vec![], pre: Pre::Exists },
+                        audit(entity, "status_change", ctx(prev), ctx(json!(status))),
+                    ],
+                    Some(merged),
+                )
+            }
+            PWrite::DeleteSale { .. } | PWrite::DeleteProduct { .. } => {
+                if cur.is_none() {
+                    return Ok(WriteOk { id, queued: false, track_num: None, before: None });
+                }
+                (vec![Write::Delete { coll, id: id.clone(), pre: Pre::Exists }, audit(entity, "delete", opt(&cur), Value::Null)], None)
+            }
+            PWrite::Restore { fields, .. } => (
+                vec![
+                    Write::Set { coll, id: id.clone(), fields: fields.clone(), mask: None, server_time: vec![], pre: Pre::Missing },
+                    audit(entity, "create", Value::Null, Value::Object(fields.clone())),
+                ],
+                Some(fields.clone()),
+            ),
+        };
+        let res = match fs.commit(token, writes) {
+            Ok(r) => r,
+            // A queued create that already went through before the connection dropped.
+            Err(FsError::Conflict) if matches!(w, PWrite::CreateSale { .. } | PWrite::CreateProduct { .. } | PWrite::Restore { .. }) => {
+                if let Ok(Some(d)) = fs.get(token, coll, &id) {
+                    let n = Product::from_doc(&d, false).track_num;
+                    self.cache.as_ref().unwrap().put(coll, &d, false);
+                    return Ok(WriteOk { id, queued: false, track_num: (coll == PRODUCTS).then_some(n), before: None });
+                }
+                return Err(FsError::Conflict);
+            }
+            Err(e) => return Err(e),
+        };
+        let c = self.cache.as_ref().unwrap();
+        c.mark_seen(&audit_id, now_millis());
+        match new_fields {
+            Some(mut f) => {
+                if matches!(w, PWrite::CreateSale { .. } | PWrite::CreateProduct { .. }) {
+                    f.insert("createdAt".into(), json!({ "$ts": res.commit_time }));
+                }
+                c.put(coll, &Doc { id: id.clone(), fields: f, update_time: res.update_times.first().cloned().unwrap_or_default() }, false);
+            }
+            None => c.remove(coll, &id),
+        }
+        Ok(WriteOk { id, queued: false, track_num: track, before: None })
+    }
+}
+
+fn target(w: &PWrite) -> (&'static str, String) {
+    match w {
+        PWrite::CreateSale { id, .. } | PWrite::UpdateSale { id, .. } | PWrite::DeleteSale { id } => (SALES, id.clone()),
+        PWrite::CreateProduct { id, .. } | PWrite::UpdateProduct { id, .. } | PWrite::SetStatus { id, .. } | PWrite::DeleteProduct { id } => (PRODUCTS, id.clone()),
+        PWrite::Restore { coll, id, .. } => (if coll == SALES { SALES } else { PRODUCTS }, id.clone()),
+    }
+}
+
+fn describe(w: &PWrite) -> String {
+    match w {
+        PWrite::CreateSale { date, .. } | PWrite::UpdateSale { date, .. } => format!("the {date} sale"),
+        PWrite::CreateProduct { desc, .. } | PWrite::UpdateProduct { desc, .. } => format!("“{}”", desc.trim()),
+        _ => "an entry".into(),
+    }
+}

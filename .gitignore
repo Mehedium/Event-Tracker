@@ -1,0 +1,27 @@
+# User data: never commit
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+backups/
+.pmcet_updated.json
+tracker_data.json
+# Copies of real v1 databases used by the DB tests (app/tests/fixtures)
+!app/tests/fixtures/*.db
+
+# Build output
+app/target/
+release/
+
+# Archives
+*.rar
+*.zip
+*.bak
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
