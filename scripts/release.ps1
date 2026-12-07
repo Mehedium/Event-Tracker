@@ -12,6 +12,8 @@ param(
 )
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot -Parent)
+# .NET file calls below use the process directory, not PowerShell's location.
+[Environment]::CurrentDirectory = (Get-Location).Path
 
 $Version = $Version.TrimStart("vV")
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Use a version like 2.1.0" }
