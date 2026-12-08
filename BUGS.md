@@ -4,7 +4,7 @@ Found while testing. Fixed in batches.
 
 ## Open
 
-Items 1–23 (queued 2026-12-07/08) are built and pushed to main without a tag, waiting for the user's test with dummy data (`scripts/try-demo.ps1`). **No GitHub release until the user is satisfied.** The app's name outside the app is **PMCET** for every install.
+Items 1–23 (queued 2026-12-07/08) shipped in **v2.2.0** (2026-12-08), released with the user's approval. The app's name outside the app is **PMCET** for every install.
 
 **Testing aids (development only)**
 - **Demo mode:** `PMCET_DEMO=1` turns the portal pages on without Firestore. They read and write `portal_demo.db` beside `tracker.db`, seeded once with 14 shops, about 60 sales, 140 warranty items and 320 prices. Nothing goes over the network. Delete `portal_demo.db` for fresh dummy data.
@@ -60,6 +60,7 @@ Add sale and Product tracking pages inside the app, reading and writing the same
 
 ## Fixed
 
+- 2026-12-08 Update checks no longer fail with "rate limit reached": when GitHub's 60-an-hour anonymous API allowance (shared by everything on the connection) is used up, the updater reads the release from the github.com web pages and still verifies the exe against SHA256SUMS.txt.
 - 2026-12-08 The app is PMCET outside the app for every install: window and taskbar title, `PMCET.exe` (file description, release zip, demo script) and the sign-in page title. The top bar and the Business name setting stay as they were; existing `EventTracker.exe` installs keep their name through updates.
 - 2026-12-08 Price list: an eye button (Ctrl+H) hides every price on the page as •••• (list, grid tiles, price popover); prices show again at every start. While hidden, price fields open empty and leaving one blank keeps the price.
 - 2026-12-08 Warranty log: sold rows tint green and returned rows red, so unmarked rows stand out plain; Sold and Returned share one width.
