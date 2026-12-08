@@ -4,75 +4,11 @@ Found while testing. Fixed in batches.
 
 ## Open
 
-**Build plan (decided 2026-12-08):** three batches, with a local build for the user to test after each. **No GitHub release until the user is satisfied.**
-1. Quick fixes: 1–13, 16, 17, 18.
-2. Shop manager and History dialogs (14, 15), page switching (20).
-3. Price list page (19).
+Items 1–20 (queued 2026-12-07/08) are built in three local commits (`bc76910`, `19bac20`, `6df7275`) and waiting for the user's test with dummy data. **No GitHub release until the user is satisfied.** The user calls the app **PMCET**; that is not a rename.
 
-Queued 2026-12-07 from testing 2.1.0.
-
-**Add sale**
-1. **Field order and no auto-fill.** Boxes are Sale, Profit, Cost (in that order). Each is typed by hand; none fills in from the others.
-2. **Save button full width** of the form row (the space under the margin bar), not a small button at the right.
-3. **Optical balance.** The form sits high and off-centre in a mostly empty page; balance it against the date row and the "No sale yet" chips.
-4. **Saving is slow** (seconds before the form clears). Seen offline: the same-day check waits for the network before the save starts. Check it with the server connected too; save without waiting where possible.
-
-**Warranty log**
-5. **SN gets its own column** where Note is now; Note moves to where the SN line is (under the item name).
-6. **Shop pills all the same width**, whatever the name length.
-7. **Sold / Returned tinted**: green and red tint or gradient on the active one so marked rows stand apart from unmarked ones.
-8. **Date and time picker** in Add item / Edit item instead of the typed "YYYY-MM-DD HH:MM" field. Defaults to the current date and time.
-9. **Confirm before delete.**
-10. **Confirm switching Sold ↔ Returned** (either direction).
-11. **Honest status toasts** for every action, reporting what the database actually did: "#2051 marked as sold", "#2051 unmarked", "#2051 deleted", and the real error if it failed or was only queued.
-
-**Everywhere**
-12. **Page tab order:** Events, Add sale, Warranty log, Price list (decided 2026-12-08, replaces the earlier "Add sale leftmost").
-13. **Tinted toasts by kind:** green for done/affirmative, red for deletions, grey for neutral, as a tint or gradient. Must look right in light and dark themes (asked for explicitly, so this overrides the general "plain card" rule).
-
-**Old dialogs back (old layout, current theme)**
-
-Queued 2026-12-08. The user's photos of the old screens are the reference. Keep each one's layout and use the current theme, light and dark.
-
-14. **Shop manager.** A dialog with a house icon and the title. Below it, one row with a "Enter shop name…" box and a "+ Add shop" button. Then a scrolling table with the columns Shop name, Badge preview and Actions. Each row shows the name, its badge pill in the shop's color, a round color dot (click it to pick a color), and Edit and red trash buttons on the right. A Done button sits at the bottom right.
-15. **Incident & activity history.** A wide dialog with a clock icon and the title. Below it, one row with segmented tabs that show counts (All history 100, Resolved 3, Deleted 62, Reopened 1) and a search box on the right ("Search notes, shop, or status…"). Then a scrolling table with the columns Action (Updated, or a red "× Deleted" pill), Shop (the shop's badge pill), When (time over "Today", "Yesterday" or "04 Dec 26"), Incident notes (grey pill) and Context (grey pill, e.g. "Edited sub-entry #1", "Batch deleted (Original status: pending)"). A Close button sits at the bottom right.
-    - Check against the UI rules when building. The title "Incident & activity history" and the tab "All history" repeat each other. Drop the upper-case headers and the extra pills where they only repeat something.
-
-**Dark mode**
-
-16. **Glass edge broken on dropdowns.** In dark mode the frosted-glass popup's edge renders badly. The outline is light and uneven: bright along the top and right, faint or missing in places down the left side, and the corners look chipped (bottom right especially). Seen in the shop filter dropdown ("Search shops" list) and in the app's other dropdowns too (sort, etc.). Fix the shared glass popup style so every dropdown gets an even, clean edge and rounded corners in dark mode, and check light mode as well.
-
-**Shop filter**
-
-17. **Whole filter button takes the shop's color.** When a shop is picked in the shop filter (e.g. Liton), the button currently shows a small badge pill inside a neutral button with the arrow outside it, which looks bad. Instead, tint the whole button (pill, name and arrow together) in that shop's color, the same way its badge is tinted (e.g. all orange for Liton), with no inner badge. Back to the neutral look on "All shops". Must read well in light and dark mode.
-
-**Edit entry**
-
-18. **Shop-change confirmation opens behind the screen.** When an entry is edited and its shop changed, the confirmation that asks about the shop change opens behind the current screen (the edit dialog) instead of on top, so it can't be seen or answered. It must open in front, take focus, and block the dialog under it until answered. Check the app's other confirmations opened from inside a dialog for the same layering problem.
-
-**Price list page (big: redesign and build in the app)**
-
-19. **New "Price list" portal page in the app**, redesigned. The user isn't happy with the website's current layout and workflow, so this is a fresh design, not a copy. **No website changes**: everything is done in the app only. Like Add sale and Warranty log, it is owner-only, uses the same Firestore, and goes through the same cache, delta sync, offline queue and conflict rules (see "Shop portal pages" below).
-    - **Two-way.** Items get added, edited and deleted from both the website and the app, so the app must pick up web changes and the web must see app changes. App writes must match the website's format exactly.
-    - **Website data model** (read from `Y:\stuff\PMC DASHBOARD\src`, checked 2026-12-08):
-      - Collection `price_list`, one doc per product: `brand, type, model, price` (whole number, Tk), `notes, createdAt, updatedAt` (ISO strings). Add uses `.add()` with `createdAt = updatedAt = now`. Edit uses `set(..., merge)` and keeps `createdAt`. A quick price change updates only `price, updatedAt`. Delete is `.delete()`.
-      - Brand and type lists live in `settings/price_list_brands {brands[], updatedAt}` and `settings/price_list_types {types[], updatedAt}`. Renaming a brand or type also rewrites that field on every matching `price_list` doc. Defaults are in `utils/priceListHelpers.js`.
-      - Every write calls `logAudit('price_list', id, action, before, after, user)`; brand and type changes log `('price_list','settings',…)`. The app must write the same audit rows so delta sync and the web history both see them.
-      - Website files for reference: `components/pricelist/{PriceListView,PriceListEntryModal,QuickPriceModal,ManageBrandsModal}.jsx`. The website also exports CSV (`buildPriceListCSV`).
-    - **Main goal: fast and easy to find and edit a product.** One search box, focused on open and instant as you type, matching across brand, type, model and notes (several words in any order). Compact one-row brand and type filters. Price edited inline (click or Enter on the price, type, Enter saves, Esc cancels) with no dialog for the common case. Quick add where Enter saves. Full keyboard use. Brand and type management (add, rename, delete) in one place. Undo toast after edits and deletes, and confirm before delete.
-    - Follows the playbook and the user's UI rules: virtualized list if it's large, skeleton on the first sync, no hero numbers or explainer text, no repeated info.
-    - **Two views (decided 2026-12-08):**
-      - **List:** flat sorted list, search always ready, slim brand and type filters.
-      - **Grid:** brands laid out in front as square frosted-glass tiles (theme-matched). Click a tile to open that brand's products. A toggle switches the tiles to types instead of brands. Tiles must be quick to scan and click. The search box still works over the grid.
-      - A small icon toggle in the control row switches List and Grid, and the app remembers the choice.
-    - **No CSV export** in the app (decided 2026-12-08).
-    - Same owner gate as the other portal pages.
-
-**All pages**
-
-20. **Every page easy to switch to, clearly distinct, fast and snappy.** With Events, Add sale, Warranty log and now Price list, switching pages must be one click or a keyboard shortcut (e.g. Ctrl+1…4) with an instant, smooth transition. Each page must be clearly recognizable at a glance (its own layout and controls, and the active tab obvious) without decorative labels. Page tab order: Events, Add sale, Warranty log, Price list (Ctrl+1…4).
-
-Note: the user calls the main app **PMCET** in these messages. This is not a rename; the app's name stays as it is.
+**Testing aids (development only)**
+- **Demo mode:** `PMCET_DEMO=1` turns the portal pages on without Firestore. They read and write `portal_demo.db` beside `tracker.db`, seeded once with 14 shops, about 60 sales, 140 warranty items and 320 prices. Nothing goes over the network. Delete `portal_demo.db` for fresh dummy data.
+- **Screenshot runs:** `PMCET_SHOTS=<folder>` plus `PMCET_SHOT_PLAN="name|action,action;…"` set up each named state, save `<name>.png` and quit (actions are listed in `app/src/ui/shots.rs`). Popovers stay open without window focus during a run.
 
 ## Queued changes: going public
 
@@ -124,6 +60,17 @@ Add sale and Product tracking pages inside the app, reading and writing the same
 
 ## Fixed
 
+- 2026-12-08 Add sale: boxes are Sale, Profit, Cost, each typed by hand (no auto-fill); Save spans the form; the form sits optically centred with the "No sale yet" chips under it; saving no longer waits for the network (the same-day check answers from a fresh cache, and writes go straight to the queue for a minute after a failed sync).
+- 2026-12-08 Warranty log: Serial has its own column with the note under the item; shop pills share one width; active Sold/Returned are tinted green/red; date and time pickers replace the typed field; delete and a straight Sold ↔ Returned switch ask first; toasts say what the database did ("#2051 marked as sold", "#2051 deleted", or "Not sent yet: no connection").
+- 2026-12-08 Toasts tinted by kind (green done, red delete, grey neutral) in both themes.
+- 2026-12-08 Dark-mode glass edge on every dropdown: even rim, clean corners.
+- 2026-12-08 Shop filter: the whole button takes the shop's colour.
+- 2026-12-08 A confirm opened from a dialog (shop change while editing) now always opens on top: each opening gets a fresh layer.
+- 2026-12-08 Shop manager and Activity history back in the old layout with the current theme.
+- 2026-12-08 Page switching: tabs Events, Add sale, Warranty log, Price list; Ctrl+1–4 and Ctrl+Tab; the selected tab's pill slides; every page's rows cascade in on arrival.
+- 2026-12-08 Price list page (owner only, demo-able): list (search across brand/type/model/notes in any word order, brand/type filters, sort, prices edited in place with Enter/Tab, E edits, Del deletes) and a glass tile grid (brands or types, then their products; a tile opens a price popover). Brands & types dialog for add/rename/remove. Two-way sync with the web portal: same fields and audit rows; brand/type lists read every sync, and a list changed on the web re-reads the price list (the web's renames leave no audit rows). Offline queue, conflicts and undo like the other portal pages.
+- 2026-12-08 Dialog fields didn't take focus when the dialog opened (egui lays a new window out once invisibly and drops that pass); focus now waits for a visible frame.
+- 2026-12-08 Narrow windows: page tabs get their own row in the top bar; Warranty log and Price list fold their filters onto a second row and show fewer columns.
 - 2026-12-07 Follow-ups couldn't be edited: the row's click area sat on top of the inline editor and took its clicks (and focus). It now takes no clicks while editing.
 - 2026-12-07 Table: Date/time column and header centered.
 - 2026-12-07 Table: Shop column and header centered.

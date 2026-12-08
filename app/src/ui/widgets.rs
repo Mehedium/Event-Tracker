@@ -932,7 +932,9 @@ pub fn take_focus(ui: &Ui, flag: &mut bool, id: Id) -> bool {
     if !*flag {
         return false;
     }
-    if ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+    // Nor on a dialog's first frame: egui lays a new window out once invisibly and throws
+    // that pass away, and a field there can't take focus.
+    if ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) || !ui.is_visible() || ui.is_sizing_pass() || ui.ctx().will_discard() {
         ui.ctx().request_repaint();
         return false;
     }

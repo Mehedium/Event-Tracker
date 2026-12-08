@@ -193,6 +193,8 @@ pub struct PriceEditor {
     pub focus_model: bool,
     pub missing_model: bool,
     pub bad_price: bool,
+    /// A new price walks through the empty pickers first: brand, then type, then the model.
+    pub auto: bool,
 }
 
 #[derive(Default)]
@@ -276,6 +278,7 @@ impl PricesUi {
 
     /// Closes an open menu, picker or in-place edit; whether one was open.
     pub fn close_menu(&mut self) -> bool {
+        self.ed.auto = false;
         self.menu.take().is_some() || self.ed.picker.take().is_some() || self.quick.take().is_some() || self.inline.take().is_some()
     }
 }
@@ -1123,7 +1126,7 @@ impl App {
                 ..Default::default()
             },
             // A new price starts in the brand and type being looked at.
-            None => PriceEditor { brand: self.pl.brand.clone().unwrap_or_default(), typ: self.pl.typ.clone().unwrap_or_default(), focus_model: true, ..Default::default() },
+            None => PriceEditor { brand: self.pl.brand.clone().unwrap_or_default(), typ: self.pl.typ.clone().unwrap_or_default(), focus_model: true, auto: true, ..Default::default() },
         };
         self.pl.saving = false;
         if p.is_some() {
@@ -1184,6 +1187,18 @@ impl App {
                 if pick_field(ui, Id::unique("pl-ed-type"), tr, &ed.typ, "Choose type", t_open).clicked() {
                     ed.picker = if t_open { None } else { Some((false, now, tr)) };
                     ed.list = NameList::new("pl-ed-types");
+                }
+                // Once the dialog has settled, open the next empty picker.
+                if ed.auto && ed.picker.is_none() && phase.t >= 1.0 && !phase.closing {
+                    if ed.brand.trim().is_empty() {
+                        ed.picker = Some((true, now, br));
+                        ed.list = NameList::new("pl-ed-brands");
+                    } else if ed.typ.trim().is_empty() {
+                        ed.picker = Some((false, now, tr));
+                        ed.list = NameList::new("pl-ed-types");
+                    } else {
+                        ed.auto = false;
+                    }
                 }
                 let mut enter = false;
                 field_label(ui, "Model");
@@ -1248,6 +1263,7 @@ impl App {
                 self.pl.ed.focus_model = true;
             } else if pop.dismiss {
                 self.pl.ed.picker = None;
+                self.pl.ed.auto = false;
             }
         }
         if save.get() && !self.pl.saving && self.pl.ed.picker.is_none() {
