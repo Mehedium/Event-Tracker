@@ -1,7 +1,8 @@
 //! In-app updates from the public GitHub repo's releases.
 //!
 //! Check: `GET /repos/{owner}/{repo}/releases/latest`, anonymously (a `GITHUB_TOKEN` in the
-//! environment is used if present, only to lift the rate limit on dev machines). Install: download the release's
+//! environment is used if present, only to lift the rate limit on dev machines). When the API's
+//! hourly limit is used up, the release web pages stand in (`web_latest`). Install: download the release's
 //! `PMCET-Single-win64.exe` through the API asset URL, check its SHA-256 (GitHub's `digest`,
 //! or `SHA256SUMS.txt`), back up the database, then swap the exe: Windows lets a running exe
 //! be renamed, so the old one becomes `<name>.old.exe` and the new one takes its name.
@@ -127,6 +128,16 @@ pub fn newer(latest: &str, current: &str) -> bool {
 }
 
 impl Updater {
+    fn accept(&self, out: &mut Check, rel: GhRelease, token: Option<String>) {
+        let latest = rel.tag_name.trim_start_matches(['v', 'V']).to_string();
+        out.status = if newer(&latest, current_version()) { Status::Available } else { Status::UpToDate };
+        out.latest = Some(latest);
+        out.notes = rel.body.clone().filter(|b| !b.trim().is_empty());
+        out.published_at = rel.published_at.clone();
+        out.url = Some(rel.html_url.clone());
+        *self.found.lock().unwrap() = Some((rel, token));
+    }
+
     pub fn check(&self, can_install: bool) -> Check {
         let mut out = Check {
             status: Status::Error,
@@ -165,13 +176,7 @@ impl Updater {
                             return out;
                         }
                     };
-                    let latest = rel.tag_name.trim_start_matches(['v', 'V']).to_string();
-                    out.status = if newer(&latest, current_version()) { Status::Available } else { Status::UpToDate };
-                    out.latest = Some(latest);
-                    out.notes = rel.body.clone().filter(|b| !b.trim().is_empty());
-                    out.published_at = rel.published_at.clone();
-                    out.url = Some(rel.html_url.clone());
-                    *self.found.lock().unwrap() = Some((rel, token));
+                    self.accept(&mut out, rel, token);
                     return out;
                 }
                 404 if token.is_some() => {
@@ -184,8 +189,13 @@ impl Updater {
                         }
                     }
                 }
-                403 if limited => {
-                    out.message = Some("GitHub's rate limit was reached. Try again in an hour.".into());
+                403 | 429 if limited || code == 429 => {
+                    // The API allows 60 anonymous calls an hour per internet connection, shared
+                    // with everything else on it. The release web pages don't count against that.
+                    match web_latest(&c) {
+                        Ok(rel) => self.accept(&mut out, rel, None),
+                        Err(_) => out.message = Some("GitHub's rate limit was reached. Try again in an hour.".into()),
+                    }
                     return out;
                 }
                 401 | 403 | 404 => {}
@@ -345,6 +355,24 @@ fn follow(c: &reqwest::blocking::Client, url: &str, token: Option<&str>) -> Resu
     Err("Download failed: too many redirects.".into())
 }
 
+/// The latest release without the API: `github.com/<repo>/releases/latest` redirects to the
+/// release's tag page, and the files download from fixed web addresses. No notes or sizes;
+/// the exe is still checked against SHA256SUMS.txt.
+fn web_latest(c: &reqwest::blocking::Client) -> Result<GhRelease, String> {
+    let base = format!("https://github.com/{}/releases", repo());
+    let resp = c.get(format!("{base}/latest")).timeout(Duration::from_secs(20)).send().map_err(|e| e.to_string())?;
+    let loc = resp.headers().get("location").and_then(|v| v.to_str().ok()).ok_or("No release found.")?;
+    let tag = tag_from_location(loc).ok_or("No release found.")?;
+    let asset = |name: &str| GhAsset { name: name.into(), url: format!("{base}/download/{tag}/{name}"), size: 0, digest: None };
+    Ok(GhRelease { html_url: format!("{base}/tag/{tag}"), assets: vec![asset(ASSET_EXE), asset(ASSET_SUMS)], tag_name: tag, body: None, published_at: None })
+}
+
+/// `…/releases/tag/v2.2.0` → `v2.2.0`.
+fn tag_from_location(loc: &str) -> Option<String> {
+    let tag = loc.split("/releases/tag/").nth(1)?.split(['?', '#']).next()?;
+    (!tag.is_empty() && !tag.contains('/')).then(|| tag.to_string())
+}
+
 fn download_all(c: &reqwest::blocking::Client, url: &str, token: Option<&str>) -> Result<Vec<u8>, String> {
     let resp = follow(c, url, token)?;
     resp.bytes().map(|b| b.to_vec()).map_err(|e| format!("Download failed: {e}"))
@@ -416,11 +444,31 @@ mod tests {
         assert!(!newer("1.0.0", "1.0.0"));
         assert!(!newer("1.0", "1.0.0"));
         assert!(newer("2.0.1-beta", "2.0.0"));
+        assert_eq!(tag_from_location("https://github.com/o/r/releases/tag/v2.2.0").as_deref(), Some("v2.2.0"));
+        assert_eq!(tag_from_location("https://github.com/o/r/releases"), None);
     }
 
     #[test]
     fn asset_names_are_the_release_contract() {
         assert_eq!(ASSET_EXE, "PMCET-Single-win64.exe");
         assert_eq!(ASSET_SUMS, "SHA256SUMS.txt");
+    }
+
+    /// Network: the API-free path finds the latest release and its exe matches SHA256SUMS.txt.
+    /// `cargo test -- --ignored web_fallback`
+    #[test]
+    #[ignore]
+    fn web_fallback_finds_and_verifies_latest() {
+        let c = client().unwrap();
+        let rel = web_latest(&c).unwrap();
+        assert!(rel.tag_name.starts_with('v'), "{}", rel.tag_name);
+        let url = |n: &str| rel.assets.iter().find(|a| a.name == n).unwrap().url.clone();
+        let sums = String::from_utf8(download_all(&c, &url(ASSET_SUMS), None).unwrap()).unwrap();
+        let want = sums.lines().find_map(|l| l.strip_suffix(&format!("  {ASSET_EXE}"))).unwrap().to_string();
+        let exe = download_all(&c, &url(ASSET_EXE), None).unwrap();
+        assert_eq!(format!("{:x}", Sha256::digest(&exe)), want);
+        // The whole check answers, rate limit or not.
+        let chk = Updater::default().check(true);
+        assert!(matches!(chk.status, Status::UpToDate | Status::Available), "{:?} {:?}", chk.status, chk.message);
     }
 }
