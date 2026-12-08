@@ -307,6 +307,8 @@ pub struct Toast {
 pub struct Toasts {
     list: Vec<Toast>,
     seq: u64,
+    /// Extra room under the stack: the page's floating button (the stack slides up over it).
+    pub inset: f32,
 }
 
 pub struct ToastOpts {
@@ -365,7 +367,7 @@ impl Toasts {
         let screen = ctx.content_rect();
         let k = t();
         let mut fired = None;
-        let mut bottom = screen.bottom() - 16.0;
+        let mut bottom = screen.bottom() - 16.0 - self.inset;
         let mut next_wake = f64::INFINITY;
         let n = self.list.len();
         for i in (0..n).rev() {

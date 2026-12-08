@@ -15,6 +15,8 @@ pub struct Cache {
 impl Cache {
     pub fn open(path: &Path) -> rusqlite::Result<Cache> {
         let c = Connection::open(path)?;
+        // Wait out a lock instead of failing (another copy closing after an update).
+        c.busy_timeout(std::time::Duration::from_secs(5))?;
         c.execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;

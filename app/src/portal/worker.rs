@@ -281,20 +281,48 @@ impl W {
         let same_project = cfg.project_id.trim() == self.cfg.project_id.trim();
         let same_auth = same_project && cfg.api_key.trim() == self.cfg.api_key.trim();
         self.cfg = cfg;
-        if !self.cfg.configured() || !self.cfg.enabled {
+        if !self.cfg.configured() {
             self.fs = None;
             self.session = None;
             self.publish();
             return;
         }
+        if !self.connect(!same_project, !same_auth) {
+            self.publish();
+            return;
+        }
+        self.publish();
+        if self.session.is_some() {
+            self.sync(false);
+        }
+    }
+
+    /// Opens the cache, the Firestore client and the saved sign-in, whichever isn't open yet.
+    /// Called again before each sync, so a cache that was briefly locked (the previous copy
+    /// still closing after an update) or a sign-in saved meanwhile is picked up without a
+    /// restart. Returns false when the cache can't be opened.
+    fn connect(&mut self, fresh_fs: bool, fresh_session: bool) -> bool {
         if self.cache.is_none() {
-            match Cache::open(&self.data_dir.join("portal_cache.db")) {
-                Ok(c) => self.cache = Some(c),
-                Err(e) => {
-                    self.st.error = Some(format!("Couldn't open portal_cache.db: {e}"));
-                    self.publish();
-                    return;
+            // A few tries: right after an update the previous copy may still hold the file.
+            let path = self.data_dir.join("portal_cache.db");
+            let mut last = String::new();
+            for attempt in 0..5 {
+                match Cache::open(&path) {
+                    Ok(c) => {
+                        self.cache = Some(c);
+                        break;
+                    }
+                    Err(e) => {
+                        last = e.to_string();
+                        if attempt < 4 {
+                            std::thread::sleep(std::time::Duration::from_millis(400));
+                        }
+                    }
                 }
+            }
+            if self.cache.is_none() {
+                self.st.error = Some(format!("Couldn't open portal_cache.db: {last}"));
+                return false;
             }
         }
         let project = self.cfg.project_id.trim().to_string();
@@ -304,16 +332,13 @@ impl W {
                 c.set_meta("project", &project);
             }
         }
-        if self.fs.is_none() || !same_project {
+        if self.fs.is_none() || fresh_fs {
             self.fs = Some(Fs::new(&project));
         }
-        if self.session.is_none() || !same_auth {
+        if self.session.is_none() || fresh_session {
             self.session = Session::load(&self.cfg);
         }
-        self.publish();
-        if self.session.is_some() {
-            self.sync(false);
-        }
+        true
     }
 
     fn sign_in(&mut self) {
@@ -353,7 +378,7 @@ impl W {
             m.sales = c.all(SALES).iter().map(|(d, p)| Sale::from_doc(d, *p)).collect();
             m.sales.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.id.cmp(&b.id)));
             m.products = c.all(PRODUCTS).iter().map(|(d, p)| Product::from_doc(d, *p)).collect();
-            m.products.sort_by(|a, b| b.track_num.cmp(&a.track_num).then_with(|| b.date_iso.cmp(&a.date_iso)));
+            model::sort_products(&mut m.products);
             let mut names: Vec<String> = c.all(SHOPS).iter().filter_map(|(d, _)| d.fields.get("name").and_then(Value::as_str).map(str::to_owned)).collect();
             names.sort_by_key(|n| n.to_lowercase());
             m.shops = model::unified_shops(names.into_iter());
@@ -379,7 +404,13 @@ impl W {
             return;
         }
         if self.session.is_none() || self.fs.is_none() || self.cache.is_none() {
-            return;
+            if !self.cfg.configured() || !self.connect(false, false) || self.session.is_none() {
+                self.publish();
+                return;
+            }
+            if self.st.error.as_deref().is_some_and(|e| e.starts_with("Couldn't open portal_cache.db")) {
+                self.st.error = None;
+            }
         }
         self.st.syncing = true;
         self.publish();
@@ -684,12 +715,12 @@ impl W {
             PWrite::Restore { fields, .. } => Some(fields.clone()),
             PWrite::CreatePrice { brand, typ, model, price, notes, .. } => {
                 let at = iso_now();
-                Some(obj(json!({ "brand": brand.trim(), "type": typ.trim(), "model": model.trim(), "price": price, "notes": notes.trim(), "createdAt": at, "updatedAt": at })))
+                Some(obj(json!({ "brand": model::stored_brand(brand), "type": typ.trim(), "model": model.trim(), "price": price, "notes": notes.trim(), "createdAt": at, "updatedAt": at })))
             }
             PWrite::UpdatePrice { brand, typ, model, price, notes, .. } => {
                 let at = iso_now();
                 let created = cur.as_ref().and_then(|c| c.get("createdAt")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| at.clone());
-                Some(obj(json!({ "brand": brand.trim(), "type": typ.trim(), "model": model.trim(), "price": price, "notes": notes.trim(), "updatedAt": at, "createdAt": created })))
+                Some(obj(json!({ "brand": model::stored_brand(brand), "type": typ.trim(), "model": model.trim(), "price": price, "notes": notes.trim(), "updatedAt": at, "createdAt": created })))
             }
             PWrite::SetPrice { price, .. } => Some(obj(json!({ "price": price, "updatedAt": iso_now() }))),
             PWrite::DeleteSale { .. } | PWrite::DeleteProduct { .. } | PWrite::DeletePrice { .. } | PWrite::Catalog { .. } => None,

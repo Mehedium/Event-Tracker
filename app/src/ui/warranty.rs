@@ -183,14 +183,6 @@ impl App {
         }
         let rr = Rect::from_min_size(pos2(panel.right() - 12.0 - 30.0, cy - 15.0), vec2(30.0, 30.0));
         self.refresh_btn(ui, rr);
-        let add = Btn::new(if narrow { "" } else { "Add item" }).icon(Icon::Plus, 15.0).kind(Kind::Primary);
-        let aw = if narrow { 30.0 } else { add.measure(ui) };
-        let ar = Rect::from_min_size(pos2(rr.left() - 8.0 - aw, cy - 15.0), vec2(aw, 30.0));
-        let a = add.width(aw).id("wl-add").show_at(ui, ar);
-        w::tip(&a, "Add item", Some("Ctrl N"));
-        if a.clicked() {
-            self.open_product(&ctx, None);
-        }
 
         // ── Columns ──
         let top = panel.top() + 54.0 + if narrow { 38.0 } else { 0.0 };
@@ -298,7 +290,7 @@ impl App {
         let reduce = w::reduce_motion();
         let this = &*self;
         egui::ScrollArea::vertical().id_salt("wl-scroll").auto_shrink([false, false]).show_viewport(&mut child, |ui, vp| {
-            ui.set_height(4.0 + n as f32 * ROW_H);
+            ui.set_height(4.0 + n as f32 * ROW_H + super::fab::CLEARANCE);
             ui.set_width(body.width());
             let origin = ui.max_rect().min;
             if let Some(i) = scroll_to {
@@ -315,12 +307,13 @@ impl App {
                 let (mut alpha, mut dy) = (1.0, 0.0);
                 if !reduce {
                     let j = i.saturating_sub(first_visible).min(14) as f64;
-                    let tt = ((now - since - j * 0.045) / 0.56).clamp(0.0, 1.0) as f32;
+                    // The same arrival as the Price list's List | Grid switch.
+                    let tt = ((now - since - j * 0.035) / 0.5).clamp(0.0, 1.0) as f32;
                     if tt < 1.0 {
                         ui.ctx().request_repaint();
                     }
                     alpha = w::smoothstep(0.0, 0.85, tt);
-                    dy = 12.0 * (1.0 - w::ease_out(tt));
+                    dy = 10.0 * (1.0 - w::ease_out(tt));
                 }
                 let mut flash = 0.0;
                 if let Some(&t0) = this.wl.fresh.get(&pr.id) {

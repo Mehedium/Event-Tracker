@@ -119,9 +119,11 @@ impl App {
             }
         }
         let celebrating = self.sale.celebrate_at.map(|t0| ((now - t0) / CELEBRATE) as f32);
-        // Page entrance: fade in and rise.
-        let enter = w::ease_out((((now - self.page_since) / 0.32) as f32).clamp(0.0, 1.0));
-        if enter < 1.0 {
+        // Page entrance: the same arrival as the Price list's List | Grid switch (0.5 s, opacity
+        // by smoothstep, a 10 px ease-out rise).
+        let tt = if w::reduce_motion() { 1.0 } else { (((now - self.page_since) / 0.5) as f32).clamp(0.0, 1.0) };
+        let (enter, rise) = (w::smoothstep(0.0, 0.85, tt), 1.0 - w::ease_out(tt));
+        if tt < 1.0 {
             ctx.request_repaint();
         }
 
@@ -163,7 +165,7 @@ impl App {
         let form_h = edit_h + 20.0 + 34.0 + 22.0 + 8.0 + 8.0 + 18.0 + 14.0 + 36.0 + if missing.is_empty() { 0.0 } else { 28.0 + 26.0 };
         let below_row = cy + 15.0 + 24.0;
         let room = panel.bottom() - below_row;
-        let mut y = (below_row + ((room - form_h) * 0.42).max(0.0)).round() + 10.0 * (1.0 - enter);
+        let mut y = (below_row + ((room - form_h) * 0.42).max(0.0)).round() + 10.0 * rise;
         let mut p = ui.painter().clone();
         p.multiply_opacity(enter);
 

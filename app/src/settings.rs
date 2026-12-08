@@ -53,8 +53,11 @@ impl Settings {
 pub struct PortalSettings {
     /// The hidden section in Settings has been revealed.
     pub unlocked: bool,
-    /// Show the portal pages.
+    /// No longer read: a configured portal is always on. Kept true so going back to an
+    /// older version keeps the pages.
     pub enabled: bool,
+    /// The setup fields (project, keys, account) are hidden in Settings.
+    pub setup_hidden: bool,
     pub project_id: String,
     pub api_key: String,
     /// A Google OAuth client of type "Desktop app" in the same Google Cloud project.
@@ -104,21 +107,44 @@ fn webview_store() -> Option<PathBuf> {
 impl Settings {
     pub fn load() -> Settings {
         let Some(dir) = config_dir() else { return Settings::default() };
-        if let Ok(text) = std::fs::read_to_string(dir.join(SETTINGS_FILE)) {
-            if let Ok(s) = serde_json::from_str(text.trim_start_matches('\u{feff}')) {
-                return s;
+        let path = dir.join(SETTINGS_FILE);
+        if path.exists() {
+            // A file that doesn't read (half written, or locked for a moment while the
+            // previous copy saves during an update) is retried, then set aside, never
+            // overwritten, so the portal keys and sign-in settings can't be lost.
+            for attempt in 0..5 {
+                if let Some(s) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Settings>(t.trim_start_matches('\u{feff}')).ok()) {
+                    return s.upgraded();
+                }
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
             }
+            let _ = std::fs::copy(&path, dir.join("settings.unreadable.json"));
         }
         let s = webview_store().map(|d| from_webview_store(&d)).unwrap_or_default();
         s.save();
         s
     }
 
+    /// Older files: the portal switch used to turn the pages off; now it only hides the
+    /// setup, so a configured portal is on.
+    fn upgraded(mut self) -> Settings {
+        self.portal.enabled = true;
+        self
+    }
+
+    /// Written to a temporary file and moved into place, so a reader never sees half a file.
     pub fn save(&self) {
         let Some(dir) = config_dir() else { return };
         let _ = std::fs::create_dir_all(&dir);
         if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(dir.join(SETTINGS_FILE), text);
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = dir.join(format!("{SETTINGS_FILE}.{}-{n}.tmp", std::process::id()));
+            if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, dir.join(SETTINGS_FILE)).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
     }
 }

@@ -1,4 +1,4 @@
-//! The top bar (brand, filters, tool buttons, New entry), its two menus and the selection bar.
+//! The top bar (brand, page tabs, filters, tool buttons), its two menus and the selection bar.
 
 use egui::emath::TSTransform;
 use egui::{pos2, vec2, Area, Color32, Context, Id, Order, Rect, Sense, Ui};
@@ -106,7 +106,7 @@ impl App {
             let sel = pages.iter().position(|p| *p == self.page).unwrap_or(0);
             let (tx0, tcy) = if nar { (screen.left() + 8.0, row1.bottom() + 6.0 + 15.0) } else { (x + if width >= 1080.0 { 20.0 } else { 12.0 }, cy) };
             let labels: Vec<&str> = pages.iter().map(|p| p.label()).collect();
-            let (hit, r) = w::tabs_tips(ui, Id::unique("pages"), tx0, tcy, &labels, sel, &["Ctrl 1", "Ctrl 2", "Ctrl 3", "Ctrl 4"]);
+            let (hit, r) = w::tabs_tips(ui, Id::unique("pages"), tx0, tcy, &labels, sel, &pages.map(|p| p.key_label()));
             if let Some(i) = hit {
                 self.set_page(&ctx, pages[i]);
             }
@@ -116,17 +116,7 @@ impl App {
         }
         let events = self.page == super::Page::Events;
 
-        // Right side: New entry, then the tool buttons.
-        let new_w = if !events { 0.0 } else if nar { 30.0 } else { Btn::new("New entry").icon(Icon::Plus, 15.0).kind(Kind::Primary).measure(ui) };
-        let new_r = Rect::from_min_size(pos2(row1.right() - new_w, cy - 15.0), vec2(new_w, 30.0));
-        if events {
-            let label = if nar { "" } else { "New entry" };
-            let nr = Btn::new(label).icon(Icon::Plus, 15.0).kind(Kind::Primary).width(new_w).id("new-entry").show_at(ui, new_r);
-            w::tip(&nr, "New entry", Some("Ctrl N"));
-            if nr.clicked() {
-                self.open(&ctx, DialogKind::New);
-            }
-        }
+        // Right side: the tool buttons (new entries come from the page's floating button).
         let has_update = self.upd.check.as_ref().is_some_and(|c| c.status == Status::Available);
         let dark = self.settings.theme == Theme::Dark;
         let tools: [(Icon, &str); 6] = [
@@ -138,7 +128,7 @@ impl App {
             (Icon::Gear, "Settings"),
         ];
         let tools_w = 6.0 * 34.0 + 5.0 * 2.0;
-        let mut tx = new_r.left() - if events { 12.0 } else { 0.0 } - tools_w;
+        let mut tx = row1.right() - tools_w;
         for (i, (icon, tip)) in tools.iter().enumerate() {
             let r = Rect::from_min_size(pos2(tx, cy - 17.0), vec2(34.0, 34.0));
             let resp = TbBtn::new(*icon).icon_size(18.0).show_at(ui, r, Id::unique(("tool", i)));

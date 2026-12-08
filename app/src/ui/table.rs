@@ -173,7 +173,7 @@ impl App {
         let since = self.page_since;
         let reduce = w::reduce_motion();
         egui::ScrollArea::vertical().id_salt("table").auto_shrink([false, false]).show_viewport(&mut child, |ui, vp| {
-            let total = 4.0 + n as f32 * ROW_H;
+            let total = 4.0 + n as f32 * ROW_H + super::fab::CLEARANCE;
             ui.set_height(total);
             ui.set_width(body.width());
             let origin = ui.max_rect().min;
@@ -206,11 +206,12 @@ impl App {
                 // Entrance cascade after switching to the page.
                 if !reduce {
                     let j = i.saturating_sub(first_visible).min(14) as f64;
-                    let tt = ((now - since - j * 0.045) / 0.56).clamp(0.0, 1.0) as f32;
+                    // The same arrival as the Price list's List | Grid switch.
+                    let tt = ((now - since - j * 0.035) / 0.5).clamp(0.0, 1.0) as f32;
                     if tt < 1.0 {
                         ui.ctx().request_repaint();
                         alpha = w::smoothstep(0.0, 0.85, tt);
-                        dy = 12.0 * (1.0 - w::ease_out(tt));
+                        dy = 10.0 * (1.0 - w::ease_out(tt));
                     }
                 }
                 if let Some(&t0) = self.fresh.get(&id) {

@@ -6,7 +6,8 @@
 //! `theme=dark|light`, `size=WxH`, `page=events|sales|warranty|prices`,
 //! `dialog=new|shops|history|settings`, `entry` (open the first row), `ask=move|delete`,
 //! `menu=shop|sort`, `filter=<shop name>`, `product=new|edit`, `picker=date|time`,
-//! `toasts` (one of each kind), `wait=<seconds>`.
+//! `toasts` (one of each kind), `wait=<seconds>`, `fab` (press the page's floating button),
+//! `scroll=<px>` (scroll the Price list).
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -180,6 +181,9 @@ impl Runner {
                 }
             }
             "wait" => self.wait = v.parse().unwrap_or(self.wait),
+            // Press the page's floating button (with a short `wait`, catches the search glide).
+            "fab" => app.fab_press(ctx),
+            "scroll" => app.shot_scroll = v.parse().ok(),
             "grid" | "group" | "types" | "inline" | "quick" | "pdialog" | "q" | "conceal" => super::prices::PricesUi::shot(app, ctx, k, v),
             _ => {}
         }

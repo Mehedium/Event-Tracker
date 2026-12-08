@@ -80,6 +80,7 @@ impl PriceItem {
     pub fn from_doc(d: &Doc, pending: bool) -> PriceItem {
         let f = &d.fields;
         let (brand, typ, model, notes) = (s(f, "brand").trim().to_string(), s(f, "type").trim().to_string(), s(f, "model").trim().to_string(), s(f, "notes").trim().to_string());
+        let brand = if brand.is_empty() { GENERIC.to_string() } else { brand };
         let price = num(f, "price").round() as i64;
         let hay = format!("{brand} {typ} {model} {notes} {price}").to_lowercase();
         PriceItem { id: d.id.clone(), brand, typ, model, price, notes, created_at: s(f, "createdAt"), updated_at: s(f, "updatedAt"), update_time: d.update_time.clone(), pending, hay }
@@ -88,6 +89,20 @@ impl PriceItem {
     /// Milliseconds of `updated_at`, for "3 days ago".
     pub fn updated_millis(&self) -> Option<i64> {
         chrono::DateTime::parse_from_rfc3339(&self.updated_at).ok().map(|d| d.timestamp_millis())
+    }
+}
+
+/// A price with no brand: the web shows `it.brand || "Generic"`. The app treats it as a brand
+/// called Generic everywhere, and stores it as "" like the web.
+pub const GENERIC: &str = "Generic";
+
+/// The brand as stored in Firestore: Generic is "".
+pub fn stored_brand(brand: &str) -> &str {
+    let b = brand.trim();
+    if b.eq_ignore_ascii_case(GENERIC) {
+        ""
+    } else {
+        b
     }
 }
 
@@ -233,6 +248,33 @@ pub fn next_track_num(used: impl Iterator<Item = i64>) -> i64 {
     n
 }
 
+/// The web tracker's default order ("newest first" in `TrackerView.jsx`): date descending, then
+/// the time label descending compared as text with `localeCompare`, so the rows line up with
+/// the web one for one. Equal rows keep Firestore's order (document id).
+pub fn sort_products(products: &mut [Product]) {
+    products.sort_by(|a, b| locale_cmp(&b.date_iso, &a.date_iso).then_with(|| locale_cmp(&b.time_label, &a.time_label)).then_with(|| a.id.cmp(&b.id)));
+}
+
+/// `String.prototype.localeCompare` for the characters dates and times use: spaces, then
+/// punctuation, then digits, then letters (case only breaks ties). Plain byte order would put
+/// ':' after the digits and "1:41 PM" above "12:00 PM", unlike the browser.
+pub fn locale_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    fn rank(c: char) -> (u32, u32) {
+        if c.is_whitespace() {
+            (0, 0)
+        } else if c.is_ascii_digit() {
+            (2, c as u32)
+        } else if c.is_alphabetic() {
+            (3, c.to_lowercase().next().unwrap_or(c) as u32)
+        } else {
+            (1, c as u32)
+        }
+    }
+    let primary = a.chars().map(rank).cmp(b.chars().map(rank));
+    // Lower case before upper case, as ICU does, only when nothing else differs.
+    primary.then_with(|| a.chars().map(|c| !c.is_lowercase()).cmp(b.chars().map(|c| !c.is_lowercase())))
+}
+
 /// `formatDateTimeLabels`: ("07 Dec 26", "3:05 PM").
 pub fn date_time_labels(dt: NaiveDateTime) -> (String, String) {
     let date = format!("{:02} {} {:02}", dt.day(), MONTHS[dt.month0() as usize], dt.year() % 100);
@@ -337,6 +379,39 @@ mod tests {
     fn next_number_fills_the_first_gap_like_the_portal() {
         assert_eq!(next_track_num([].into_iter()), 2001);
         assert_eq!(next_track_num([2001, 2002, 2004].into_iter()), 2003);
+    }
+
+    #[test]
+    fn products_sort_like_the_web_tracker() {
+        let p = |id: &str, n: i64, date: &str, time: &str| Product {
+            id: id.into(),
+            track_num: n,
+            desc: String::new(),
+            shop: String::new(),
+            sn: String::new(),
+            note: String::new(),
+            status: String::new(),
+            date_iso: date.into(),
+            date_label: String::new(),
+            time_label: time.into(),
+            entered_by: String::new(),
+            update_time: String::new(),
+            pending: false,
+            hay: String::new(),
+        };
+        // #2810 refilled an old gap but is the newest entry: it leads, as on the web.
+        let mut v = vec![
+            p("a", 2811, "2026-09-13", "7:00 PM"),
+            p("b", 2821, "2026-12-05", "2:57 PM"),
+            p("c", 2810, "2026-12-05", "6:35 PM"),
+            p("d", 2820, "2026-12-01", "5:33 PM"),
+            p("e", 2830, "2026-12-01", "12:00 PM"),
+            p("f", 2831, "2026-12-01", "1:41 PM"),
+        ];
+        sort_products(&mut v);
+        let order: Vec<i64> = v.iter().map(|p| p.track_num).collect();
+        // Same-day times compare as text the way localeCompare does: "5:33" > "12:00" > "1:41".
+        assert_eq!(order, [2810, 2821, 2820, 2830, 2831, 2811]);
     }
 
     #[test]

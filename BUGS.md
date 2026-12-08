@@ -6,6 +6,8 @@ Found while testing. Fixed in batches.
 
 Items 1–23 (queued 2026-12-07/08) shipped in **v2.2.0** (2026-12-08), released with the user's approval. The app's name outside the app is **PMCET** for every install.
 
+Items 24–31 (queued 2026-12-08) shipped in **v2.3.0** (2026-12-08), listed under Fixed.
+
 **Testing aids (development only)**
 - **Demo mode:** `PMCET_DEMO=1` turns the portal pages on without Firestore. They read and write `portal_demo.db` beside `tracker.db`, seeded once with 14 shops, about 60 sales, 140 warranty items and 320 prices. Nothing goes over the network. Delete `portal_demo.db` for fresh dummy data.
 - **Screenshot runs:** `PMCET_SHOTS=<folder>` plus `PMCET_SHOT_PLAN="name|action,action;…"` set up each named state, save `<name>.png` and quit (actions are listed in `app/src/ui/shots.rs`). Popovers stay open without window focus during a run, and a screenshot run skips the one-copy check, so it works while another copy is open.
@@ -60,6 +62,14 @@ Add sale and Product tracking pages inside the app, reading and writing the same
 
 ## Fixed
 
+- 2026-12-08 Warranty log sorts like the web tracker (date, then time label compared as text the web's way), so a reused low number such as #2810 sits with its date, not its number. New numbers still take the lowest free one from 2001.
+- 2026-12-08 Floating button at each page's bottom right: + on Events (new entry) and Warranty log (add item; the control row's "Add item" button and Events' "New entry" are gone), search on Price list, which glides and stretches into the search box and selects what was searched before (Ctrl+F does the same). Lists keep room under their last row; toasts stack above the button.
+- 2026-12-08 Updates keep the portal connection: settings are written atomically and an unreadable settings file is set aside instead of replaced with defaults; settings and portal_cache.db opens retry, the cache waits on a busy lock, and a failed open reconnects on the next sync instead of staying dead until restart.
+- 2026-12-08 Page shortcuts Ctrl+E Events, Ctrl+S Add sale, Ctrl+W Warranty log, Ctrl+P Price list (Ctrl+1–4 stay); tab tooltips show them.
+- 2026-12-08 Price list: Generic is a brand everywhere (column, grouping, tiles, filter, editor, search, Brands & types); saving Generic writes "" like the web.
+- 2026-12-08 Price list: in brand order the current brand name sticks to the list's top edge until the next brand pushes it off.
+- 2026-12-08 Settings: the switch is "Portal setup" and only shows or hides Project ID, keys and the account row; the portal keeps working while it is off.
+- 2026-12-08 Every page arrives with the Price list's List | Grid cascade (rows 35 ms apart, 0.5 s, 10 px rise), Add sale's form included.
 - 2026-12-08 Update checks no longer fail with "rate limit reached": when GitHub's 60-an-hour anonymous API allowance (shared by everything on the connection) is used up, the updater reads the release from the github.com web pages and still verifies the exe against SHA256SUMS.txt.
 - 2026-12-08 The app is PMCET outside the app for every install: window and taskbar title, `PMCET.exe` (file description, release zip, demo script) and the sign-in page title. The top bar and the Business name setting stay as they were; existing `EventTracker.exe` installs keep their name through updates.
 - 2026-12-08 Price list: an eye button (Ctrl+H) hides every price on the page as •••• (list, grid tiles, price popover); prices show again at every start. While hidden, price fields open empty and leaving one blank keeps the price.

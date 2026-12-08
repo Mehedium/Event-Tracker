@@ -1,5 +1,6 @@
 //! Settings: the business name, and (revealed by clicking the version five times) the
-//! Firestore portal: project, keys, Google sign-in and the switch that shows its pages.
+//! Firestore portal: project, keys and Google sign-in, behind a switch that only shows or
+//! hides them (the portal keeps running either way).
 
 use egui::{pos2, vec2, Align, Context, Id, Layout, Rect, Sense, Ui};
 
@@ -42,7 +43,7 @@ impl App {
         let now = ctx.input(|i| i.time);
         let pm = self.pm.clone();
         let unlocked = self.settings.portal.unlocked;
-        let enabled = self.settings.portal.enabled;
+        let hidden = self.settings.portal.setup_hidden;
         let st = &mut self.settings_ui;
         let version = crate::updater::current_version();
         let mut footer = |ui: &mut Ui| {
@@ -78,8 +79,11 @@ impl App {
                 if unlocked {
                     ui.add_space(14.0);
                     w::divider(ui.painter(), ui.max_rect().left(), ui.max_rect().left() + width, ui.cursor().top() - 7.0);
-                    if w::switch_row(ui, Id::unique("portal-on"), enabled, "Firestore portal pages", true).clicked() {
+                    if w::switch_row(ui, Id::unique("portal-on"), !hidden, "Portal setup", true).clicked() {
                         acts.borrow_mut().push(Act::TogglePortal);
+                    }
+                    if hidden {
+                        return;
                     }
                     let fields: [(&str, &str, bool); 4] = [
                         ("Project ID", "my-project-id", false),
@@ -120,7 +124,7 @@ impl App {
                             acts.borrow_mut().push(Act::SignOut);
                         }
                     } else {
-                        let b = Btn::new("Sign in with Google").sm().enabled(configured && enabled);
+                        let b = Btn::new("Sign in with Google").sm().enabled(configured);
                         let bw = b.measure(ui);
                         if b.id("portal-in").show_at(ui, Rect::from_min_size(pos2(r.left(), r.center().y - 13.0), vec2(bw, 26.0))).clicked() {
                             acts.borrow_mut().push(Act::SignIn);
@@ -157,7 +161,7 @@ impl App {
                     }
                 }
                 Act::TogglePortal => {
-                    self.settings_ui.portal.enabled = !self.settings.portal.enabled;
+                    self.settings_ui.portal.setup_hidden = !self.settings.portal.setup_hidden;
                     self.apply_portal_settings();
                 }
                 Act::SignIn => {
@@ -183,10 +187,15 @@ impl App {
         p.client_id = p.client_id.trim().to_string();
         p.client_secret = p.client_secret.trim().to_string();
         p.unlocked = self.settings.portal.unlocked;
+        p.enabled = true;
         if p != self.settings.portal {
+            // Showing or hiding the setup changes nothing about the connection.
+            let hidden_only = PortalSettings { setup_hidden: self.settings.portal.setup_hidden, ..p.clone() } == self.settings.portal;
             self.settings.portal = p.clone();
             self.save_settings();
-            self.portal.send(PCmd::Configure(p));
+            if !hidden_only {
+                self.portal.send(PCmd::Configure(p));
+            }
         }
     }
 }

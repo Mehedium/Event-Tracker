@@ -8,6 +8,7 @@
 pub mod data;
 mod datetime;
 mod dialogs;
+mod fab;
 mod icons;
 mod overlay;
 mod paint;
@@ -92,6 +93,26 @@ impl Page {
             Page::Sales => "Add sale",
             Page::Warranty => "Warranty log",
             Page::Prices => "Price list",
+        }
+    }
+
+    /// The page's shortcuts: Ctrl + its tab number, or Ctrl + its letter.
+    pub fn keys(self) -> (Key, Key) {
+        match self {
+            Page::Events => (Key::Num1, Key::E),
+            Page::Sales => (Key::Num2, Key::S),
+            Page::Warranty => (Key::Num3, Key::W),
+            Page::Prices => (Key::Num4, Key::P),
+        }
+    }
+
+    /// The letter shortcut as shown in the tab's tooltip.
+    pub fn key_label(self) -> &'static str {
+        match self {
+            Page::Events => "Ctrl E",
+            Page::Sales => "Ctrl S",
+            Page::Warranty => "Ctrl W",
+            Page::Prices => "Ctrl P",
         }
     }
 }
@@ -234,6 +255,9 @@ pub struct App {
     batch_life: Option<Life>,
     batch_count: usize,
     toasts: Toasts,
+    fab: fab::Fab,
+    /// Screenshot runs: scroll the Price list to this offset once.
+    shot_scroll: Option<f32>,
     tips: overlay::TipHost,
     backdrop: paint::Backdrop,
 
@@ -314,6 +338,8 @@ impl App {
             batch_life: None,
             batch_count: 0,
             toasts: Toasts::default(),
+            fab: fab::Fab::default(),
+            shot_scroll: None,
             tips: Default::default(),
             backdrop: Default::default(),
             next_tag: 1,
@@ -728,7 +754,7 @@ impl App {
     }
 
     fn portal_on(&self) -> bool {
-        crate::portal::demo::on() || (self.settings.portal.enabled && self.settings.portal.configured())
+        crate::portal::demo::on() || self.settings.portal.configured()
     }
 
     fn set_page(&mut self, ctx: &Context, p: Page) {
@@ -821,13 +847,13 @@ impl App {
         if self.any_dialog() || self.dialog.is_some() {
             return;
         }
-        // Page switching: Ctrl 1–4, or Ctrl Tab / Ctrl Shift Tab to step through.
+        // Page switching: Ctrl E / S / W / P or Ctrl 1–4, or Ctrl Tab / Ctrl Shift Tab to step through.
         if self.portal_on() {
-            let digits = [Key::Num1, Key::Num2, Key::Num3, Key::Num4];
             let mut go = None;
-            for (i, d) in digits.iter().enumerate().take(Page::ALL.len()) {
-                if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND, *d)) {
-                    go = Some(Page::ALL[i]);
+            for p in Page::ALL {
+                let (digit, letter) = p.keys();
+                if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND, digit) | inp.consume_key(Modifiers::COMMAND, letter)) {
+                    go = Some(p);
                 }
             }
             let at = Page::ALL.iter().position(|p| *p == self.page).unwrap_or(0);
@@ -844,6 +870,11 @@ impl App {
                     }
                 });
                 self.set_page(ctx, p);
+                return;
+            }
+            // Ctrl F on the Price list: the floating search button's glide into the box.
+            if self.page == Page::Prices && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+                self.search_glide(ctx);
                 return;
             }
         }
@@ -1016,6 +1047,7 @@ impl eframe::App for App {
             Page::Warranty => self.warranty_page(ui, panel),
             Page::Prices => self.prices_page(ui, panel),
         }
+        self.toasts.inset = self.fab(&ctx, panel);
         self.batch_bar(&ctx);
         self.dialogs(&ctx);
         self.confirm_layer(&ctx);
@@ -1050,20 +1082,11 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// No entries: just the line; the floating + adds one.
     fn empty(&mut self, ui: &mut egui::Ui, panel: egui::Rect) {
-        use widgets::{Btn, Kind};
         let k = theme::t();
         let title = widgets::text(ui, "No entries yet", theme::font(theme::size::MD, 600), k.text_primary);
-        let btn = Btn::new("New entry").icon(icons::Icon::Plus, 15.0).kind(Kind::Primary);
-        let bw = btn.measure(ui);
-        let h = title.size().y + 12.0 + 30.0;
-        let top = panel.center().y - h / 2.0;
-        widgets::put_center(ui.painter(), &title, egui::pos2(panel.center().x, top + title.size().y / 2.0), k.text_primary);
-        let br = egui::Rect::from_min_size(egui::pos2(panel.center().x - bw / 2.0, top + title.size().y + 12.0), egui::vec2(bw, 30.0));
-        if btn.id("empty-new").show_at(ui, br).clicked() {
-            let ctx = ui.ctx().clone();
-            self.open(&ctx, DialogKind::New);
-        }
+        widgets::put_center(ui.painter(), &title, panel.center(), k.text_primary);
     }
 
     fn confirm_layer(&mut self, ctx: &Context) {

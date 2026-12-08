@@ -15,6 +15,7 @@ use super::portal_ui::{ago, money, PThen};
 use super::theme::{self, font, num, size, t};
 use super::widgets::{self as w, Btn, Input, Kind, TbBtn};
 use super::{App, DialogKind};
+use crate::portal::model::{stored_brand, GENERIC};
 use crate::portal::{PCmd, PWrite, PriceItem};
 
 const ROW_H: f32 = 46.0;
@@ -241,6 +242,8 @@ pub struct PricesUi {
     grid_since: f64,
     /// Prices are hidden on the page (the eye button); shown at every start.
     pub conceal: bool,
+    /// Where the search box is this frame (the floating search button lands on it).
+    pub search_rect: Option<Rect>,
 }
 
 impl PricesUi {
@@ -356,6 +359,10 @@ impl App {
         for n in list {
             counts.entry(n.to_lowercase()).or_insert((n.clone(), 0));
         }
+        if !types {
+            // Generic (no brand) is always a brand, like on the web.
+            counts.entry(GENERIC.to_lowercase()).or_insert((GENERIC.to_string(), 0));
+        }
         for p in self.pm.prices.iter().filter(|p| !self.pl.hidden.contains(&p.id)) {
             let n = if types { &p.typ } else { &p.brand };
             if n.is_empty() {
@@ -419,9 +426,12 @@ impl App {
         let sid = Id::unique("pl-search");
         if std::mem::take(&mut self.pl.focus_search) {
             ctx.memory_mut(|m| m.request_focus(sid));
+            // What was searched before is selected, so typing starts a new search.
+            w::set_cursor(ui, sid, self.pl.q.chars().count(), true);
         }
         let so = Input::new(sid, &mut self.pl.q).placeholder("Search").icon(Icon::Search).show_at(ui, sr);
         let search_focused = so.resp.has_focus();
+        self.pl.search_rect = Some(sr);
         if so.changed {
             self.pl.highlighted = None;
             self.pl.grid_since = now;
@@ -609,19 +619,26 @@ impl App {
         let reduce = w::reduce_motion();
         let inline = self.pl.inline.clone();
         let conceal = self.pl.conceal;
+        let shot_scroll = self.shot_scroll.take();
         let mut inline_text: Option<(String, bool)> = None;
         let this = &*self;
         egui::ScrollArea::vertical().id_salt("pl-scroll").auto_shrink([false, false]).show_viewport(&mut child, |ui, vp| {
-            ui.set_height(4.0 + n as f32 * ROW_H);
+            ui.set_height(4.0 + n as f32 * ROW_H + super::fab::CLEARANCE);
             ui.set_width(list.width());
             let origin = ui.max_rect().min;
             if let Some(i) = scroll_to {
                 ui.scroll_to_rect(Rect::from_min_size(pos2(origin.x, origin.y + 4.0 + i as f32 * ROW_H), vec2(list.width(), ROW_H)), None);
             }
+            if let Some(y) = shot_scroll {
+                ui.scroll_to_rect(Rect::from_min_size(pos2(origin.x, origin.y + y), vec2(list.width(), list.height())), Some(Align::TOP));
+            }
             let first = (((vp.top() - 4.0) / ROW_H).floor().max(0.0) as usize).saturating_sub(2);
             let last = (((vp.bottom() - 4.0) / ROW_H).ceil().max(0.0) as usize + 2).min(n);
             let dx = origin.x - list.left();
             let first_visible = ((vp.top() - 4.0) / ROW_H).floor().max(0.0) as usize;
+            // The list's top edge on screen: a group's brand name sticks here (drawn after the rows).
+            let top_y = origin.y + vp.top();
+            let same_as = |a: usize, b: usize| pm.prices[view[a]].brand.eq_ignore_ascii_case(&pm.prices[view[b]].brand);
             for (vi, &pi) in view.iter().enumerate().take(last).skip(first) {
                 let it = &pm.prices[pi];
                 let rtop = origin.y + 4.0 + vi as f32 * ROW_H;
@@ -674,8 +691,10 @@ impl App {
                 let ct = paint_r.top();
                 let c = |i: usize| cell(i, ct, ROW_H).translate(vec2(dx, 0.0));
                 // Brand.
-                let same_brand = group_brand && vi > 0 && pm.prices[view[vi - 1]].brand.eq_ignore_ascii_case(&it.brand);
-                if wd[0] > 0.0 && !same_brand {
+                let same_brand = group_brand && vi > 0 && same_as(vi - 1, vi);
+                // A group's first row scrolled past the top hands its name to the sticky label.
+                let stuck = group_brand && rtop < top_y - 0.5;
+                if wd[0] > 0.0 && !same_brand && !stuck {
                     let g = w::trunc(ui, &it.brand, font(size::BASE, 600), k.text_primary, c(0).width() - 16.0);
                     w::put_left(&pt, &g, c(0).left() + 8.0, cy, k.text_primary);
                 }
@@ -777,6 +796,26 @@ impl App {
                 }
                 if db.clicked() {
                     acts.push(Act::Delete(it.clone()));
+                }
+            }
+            // Sticky brand: the name of the group at the top stays pinned to the top edge while
+            // its rows scroll under it, until the next group's first row pushes it up.
+            if group_brand && wd[0] > 0.0 && n > 0 {
+                let ti = first_visible.min(n - 1);
+                let mut s = ti;
+                while s > 0 && same_as(s - 1, s) {
+                    s -= 1;
+                }
+                if origin.y + 4.0 + s as f32 * ROW_H < top_y - 0.5 {
+                    let mut e = ti + 1;
+                    while e < n && same_as(e - 1, e) {
+                        e += 1;
+                    }
+                    let next_top = origin.y + 4.0 + e as f32 * ROW_H;
+                    let cy = (top_y + ROW_H / 2.0).min(next_top - ROW_H / 2.0);
+                    let bc = cell(0, cy - ROW_H / 2.0, ROW_H).translate(vec2(dx, 0.0));
+                    let g = w::trunc(ui, &pm.prices[view[ti]].brand, font(size::BASE, 600), k.text_primary, bc.width() - 16.0);
+                    w::put_left(ui.painter(), &g, bc.left() + 8.0, cy, k.text_primary);
                 }
             }
         });
@@ -938,7 +977,7 @@ impl App {
         let quick_id = self.pl.quick.as_ref().map(|q| q.0.clone());
         let salt = (types, group.clone());
         egui::ScrollArea::vertical().id_salt(("pl-grid-scroll", &salt)).auto_shrink([false, false]).show_viewport(&mut child, |ui, vp| {
-            ui.set_height(4.0 + rows as f32 * (side + GAP) + 8.0);
+            ui.set_height(4.0 + rows as f32 * (side + GAP) + super::fab::CLEARANCE);
             ui.set_width(area.width());
             let origin = ui.max_rect().min;
             let first_row = ((vp.top() - 4.0) / (side + GAP)).floor().max(0.0) as usize;
@@ -1177,8 +1216,8 @@ impl App {
         // Same brand and model already listed (another row).
         let dup = {
             let ed = &self.pl.ed;
-            let (b, m) = (ed.brand.trim().to_lowercase(), ed.model.trim().to_lowercase());
-            (!m.is_empty()).then(|| self.pm.prices.iter().find(|p| Some(&p.id) != ed.id.as_ref() && !self.pl.hidden.contains(&p.id) && p.brand.to_lowercase() == b && p.model.to_lowercase() == m)).flatten().map(|p| p.price)
+            let (b, m) = (stored_brand(&ed.brand).to_lowercase(), ed.model.trim().to_lowercase());
+            (!m.is_empty()).then(|| self.pm.prices.iter().find(|p| Some(&p.id) != ed.id.as_ref() && !self.pl.hidden.contains(&p.id) && stored_brand(&p.brand).to_lowercase() == b && p.model.to_lowercase() == m)).flatten().map(|p| p.price)
         };
         let mut footer = |ui: &mut Ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1371,7 +1410,7 @@ impl App {
             return Ok(());
         }
         let prev = self.pl_catalog_list(types);
-        if prev.iter().any(|n| n.eq_ignore_ascii_case(&to) && !n.eq_ignore_ascii_case(&from)) {
+        if (!types && to.eq_ignore_ascii_case(GENERIC)) || prev.iter().any(|n| n.eq_ignore_ascii_case(&to) && !n.eq_ignore_ascii_case(&from)) {
             return Err(format!("“{to}” already exists"));
         }
         let mut list: Vec<String> = prev.iter().map(|n| if n.eq_ignore_ascii_case(&from) { to.clone() } else { n.clone() }).collect();
@@ -1463,6 +1502,15 @@ impl App {
                             w::divider(ui.painter(), rr.left() + 8.0, rr.right() - 8.0, rr.top() - 0.5);
                         }
                         let cy = rr.center().y;
+                        // Generic is the web's "no brand": always there, nothing to rename or remove.
+                        if !types && name == GENERIC {
+                            let name_r = Rect::from_min_max(pos2(rr.left() + 12.0, cy - 15.0), pos2(rr.right() - 12.0 - 32.0 - 6.0 - 84.0 - 16.0, cy + 15.0));
+                            let g = w::trunc(ui, name, font(size::BASE, 600), k.text_primary, name_r.width() - 80.0);
+                            w::put_left(ui.painter(), &g, name_r.left(), cy, k.text_primary);
+                            let cg = w::text(ui, &crate::format::plural(*count, "price", "prices"), num(size::XS, 400), k.text_tertiary);
+                            w::put_left(ui.painter(), &cg, name_r.right() - cg.size().x, cy, k.text_tertiary);
+                            continue;
+                        }
                         let dr = Rect::from_min_size(pos2(rr.right() - 12.0 - 32.0, cy - 13.0), vec2(32.0, 26.0));
                         let db = Btn::new("").icon(Icon::Trash, 15.0).kind(Kind::Danger).sm().width(32.0).id(("catdel", types, name)).show_at(ui, dr);
                         w::tip(&db, "Remove", None);

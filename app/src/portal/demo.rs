@@ -112,7 +112,8 @@ pub fn seed(c: &mut Cache, now: NaiveDateTime) {
     let mut prices = Vec::new();
     let series = ["Pro", "Lite", "Plus", "Max", "Air", "X", "S", "Neo", "Edge", "Prime", "", "", ""];
     for i in 0..320 {
-        let brand = *r.pick(&BRANDS);
+        // Some have no brand: the web's "Generic".
+        let brand = if r.chance(8) { "" } else { *r.pick(&BRANDS) };
         let typ = *r.pick(&TYPES);
         let code: String = (0..2).map(|_| (b'A' + (r.next() % 26) as u8) as char).collect();
         let model_name = format!("{code}-{} {}", r.range(10, 990), r.pick(&series)).trim().to_string();
