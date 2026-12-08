@@ -25,8 +25,8 @@ use serde_json::{json, Map, Value};
 use super::auth::{self, Session};
 use super::cache::Cache;
 use super::fs::{self, Doc, Fs, FsError, Pre, Write};
-use super::model::{self, PortalModel, Product, Sale};
-use super::{now_millis, AUDIT, PRODUCTS, SALES, SHOPS};
+use super::model::{self, PortalModel, PriceItem, Product, Sale};
+use super::{now_millis, AUDIT, PRICES, PRODUCTS, SALES, SHOPS};
 use crate::settings::PortalSettings;
 
 pub enum PCmd {
@@ -55,6 +55,16 @@ pub enum PWrite {
     DeleteProduct { id: String },
     /// Put a deleted document back exactly as it was (undo).
     Restore { coll: String, id: String, fields: Map<String, Value> },
+    /// Price list. `price`: whole Tk.
+    CreatePrice { id: String, brand: String, typ: String, model: String, price: i64, notes: String },
+    UpdatePrice { id: String, base: String, brand: String, typ: String, model: String, price: i64, notes: String },
+    /// Only the price (the quick edit).
+    SetPrice { id: String, price: i64 },
+    DeletePrice { id: String },
+    /// The brand or type list (`kind`: "brands" | "types") after adding, renaming or removing
+    /// one. `action`: create | update | delete; a rename (`from` → `to`) also rewrites that
+    /// field on every price that used the old name, as the web portal does.
+    Catalog { kind: String, list: Vec<String>, action: String, from: String, to: String },
 }
 
 #[derive(Debug)]
@@ -145,6 +155,29 @@ const DAY_FRESH_MS: i64 = 2 * 60 * 1000;
 /// After a failed sync, writes skip the network (straight to the queue) for this long.
 const OFFLINE_HOLD_MS: i64 = 60 * 1000;
 const WEEK_MS: i64 = 7 * 24 * 3600 * 1000;
+const SETTINGS: &str = "settings";
+/// Writes per commit (Firestore allows 500).
+const COMMIT_MAX: usize = 450;
+
+/// (settings document, list field, per-price field) for a catalog kind.
+fn cat_doc(kind: &str) -> (&'static str, &'static str, &'static str) {
+    if kind == "types" {
+        ("price_list_types", "types", "type")
+    } else {
+        ("price_list_brands", "brands", "brand")
+    }
+}
+
+/// `new Date().toISOString()`.
+fn iso_now() -> String {
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+}
+
+fn one(k: &str, v: Value) -> Value {
+    let mut m = Map::new();
+    m.insert(k.to_string(), v);
+    Value::Object(m)
+}
 
 fn ts_millis(rfc: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(rfc).ok().map(|d| d.timestamp_millis())
@@ -326,6 +359,13 @@ impl W {
             m.shops = model::unified_shops(names.into_iter());
             m.off_days = c.meta("off_days").and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok()).unwrap_or_default().into_iter().collect();
             m.queued = c.queued();
+            m.prices = c.all(PRICES).iter().map(|(d, p)| PriceItem::from_doc(d, *p)).collect();
+            m.prices.sort_by_cached_key(|p| (p.brand.to_lowercase(), p.model.to_lowercase()));
+            let list = |key: &str, dflt: &[&str]| -> Vec<String> {
+                c.meta(key).and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok()).filter(|v| !v.is_empty()).unwrap_or_else(|| dflt.iter().map(|s| s.to_string()).collect())
+            };
+            m.price_brands = list("price_brands", &model::DEFAULT_BRANDS);
+            m.price_types = list("price_types", &model::DEFAULT_TYPES);
         }
         self.send(PMsg::Model(Arc::new(m)));
     }
@@ -388,9 +428,12 @@ impl W {
             let sales = fs.list_all(&token, SALES)?;
             let products = fs.list_all(&token, PRODUCTS)?;
             let shops = fs.list_all(&token, SHOPS)?;
+            let prices = fs.list_all(&token, PRICES)?;
             cache.replace_all(SALES, &sales);
             cache.replace_all(PRODUCTS, &products);
             cache.replace_all(SHOPS, &shops);
+            cache.replace_all(PRICES, &prices);
+            cache.set_meta("prices_full", "1");
             cache.set_meta("anchor", &anchor);
             cache.set_meta("last_full", &now.to_string());
             cache.set_meta("off_days_at", "0");
@@ -413,9 +456,11 @@ impl W {
                     let coll = match r.fields.get("entityType").and_then(Value::as_str) {
                         Some("sale") => SALES,
                         Some("product") => PRODUCTS,
+                        Some("price_list") => PRICES,
                         _ => continue,
                     };
-                    let Some(id) = r.fields.get("entityId").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
+                    // Brand / type list rows: the lists are read below on every sync.
+                    let Some(id) = r.fields.get("entityId").and_then(Value::as_str).filter(|s| !s.is_empty() && *s != "settings" && *s != "sys") else { continue };
                     let action = r.fields.get("action").and_then(Value::as_str).unwrap_or("update").to_string();
                     last.insert((coll, id.to_string()), action);
                 }
@@ -423,7 +468,7 @@ impl W {
                     break;
                 }
             }
-            for coll in [SALES, PRODUCTS] {
+            for coll in [SALES, PRODUCTS, PRICES] {
                 let mut fetch = Vec::new();
                 for ((c, id), action) in &last {
                     if *c != coll || cache.get(coll, id).is_some_and(|(_, pending)| pending) {
@@ -447,6 +492,29 @@ impl W {
             }
             cache.set_meta("anchor", &rfc(newest));
             cache.prune_seen(newest - 2 * OVERLAP_MS);
+        }
+        // Price list: a cache from before the page existed has no copy yet.
+        let mut reread = cache.meta("prices_full").is_none();
+        // The brand and type lists (two small reads). The web portal renames a brand by
+        // rewriting the prices without audit rows, so a list changed elsewhere means
+        // reading the price list again.
+        let (found, _) = fs.batch_get(&token, SETTINGS, &["price_list_brands".to_string(), "price_list_types".to_string()])?;
+        for d in &found {
+            let list_key = if d.id == "price_list_types" { "types" } else { "brands" };
+            let at = d.fields.get("updatedAt").and_then(Value::as_str).unwrap_or("").to_string();
+            let at_key = format!("price_{list_key}_at");
+            let was = cache.meta(&at_key);
+            if was.as_deref() != Some(at.as_str()) {
+                reread |= was.is_some();
+                let list: Vec<String> = d.fields.get(list_key).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+                cache.set_meta(&format!("price_{list_key}"), &serde_json::to_string(&list).unwrap_or_default());
+                cache.set_meta(&at_key, &at);
+            }
+        }
+        if reread {
+            let prices = fs.list_all(&token, PRICES)?;
+            cache.replace_all(PRICES, &prices);
+            cache.set_meta("prices_full", "1");
         }
         // Store off days (for the missing-days warning): at most every 6 hours.
         if cache.meta_i64("off_days_at").is_none_or(|t| now - t > 6 * 3600 * 1000) {
@@ -524,7 +592,7 @@ impl W {
         // No sync first: edits carry the `updateTime` precondition, so the server refuses a
         // stale one and the conflict path below fetches the newer copy.
         // An edit that started from an older version than the cache now holds.
-        if let PWrite::UpdateSale { id, base, .. } | PWrite::UpdateProduct { id, base, .. } = &w {
+        if let PWrite::UpdateSale { id, base, .. } | PWrite::UpdateProduct { id, base, .. } | PWrite::UpdatePrice { id, base, .. } = &w {
             let coll = target(&w).0;
             match self.cache.as_ref().unwrap().get(coll, id) {
                 None => return Err(WriteErr::Deleted),
@@ -614,7 +682,17 @@ impl W {
                 Some(obj(json!({ "status": status, "soldAtMillis": if status == "sold" { json!(now_millis()) } else { Value::Null } })))
             }
             PWrite::Restore { fields, .. } => Some(fields.clone()),
-            PWrite::DeleteSale { .. } | PWrite::DeleteProduct { .. } => None,
+            PWrite::CreatePrice { brand, typ, model, price, notes, .. } => {
+                let at = iso_now();
+                Some(obj(json!({ "brand": brand.trim(), "type": typ.trim(), "model": model.trim(), "price": price, "notes": notes.trim(), "createdAt": at, "updatedAt": at })))
+            }
+            PWrite::UpdatePrice { brand, typ, model, price, notes, .. } => {
+                let at = iso_now();
+                let created = cur.as_ref().and_then(|c| c.get("createdAt")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| at.clone());
+                Some(obj(json!({ "brand": brand.trim(), "type": typ.trim(), "model": model.trim(), "price": price, "notes": notes.trim(), "updatedAt": at, "createdAt": created })))
+            }
+            PWrite::SetPrice { price, .. } => Some(obj(json!({ "price": price, "updatedAt": iso_now() }))),
+            PWrite::DeleteSale { .. } | PWrite::DeleteProduct { .. } | PWrite::DeletePrice { .. } | PWrite::Catalog { .. } => None,
         };
         (cur, after)
     }
@@ -625,13 +703,30 @@ impl W {
 
     /// Applies a write to the cache; `queue`: also keep it to send later (shown as pending).
     fn apply_locally(&mut self, w: PWrite, queue: bool) -> WriteOk {
+        if let PWrite::Catalog { kind, list, action, from, to } = &w {
+            let (doc, list_key, field) = cat_doc(kind);
+            let c = self.cache.as_ref().unwrap();
+            c.set_meta(&format!("price_{list_key}"), &serde_json::to_string(list).unwrap_or_default());
+            if action == "update" && !from.trim().is_empty() {
+                for (mut d, pending) in c.all(PRICES) {
+                    if d.fields.get(field).and_then(Value::as_str).is_some_and(|v| v.trim().eq_ignore_ascii_case(from.trim())) {
+                        d.fields.insert(field.into(), json!(to.trim()));
+                        c.put(PRICES, &d, pending || queue);
+                    }
+                }
+            }
+            if queue {
+                c.enqueue(&serde_json::to_value(&w).unwrap_or_default());
+            }
+            return WriteOk { id: doc.into(), queued: queue, track_num: None, before: None };
+        }
         let (coll, id) = target(&w);
         let (cur, after) = self.fields_for(&w);
         let mut w = w;
         let mut track = None;
         let c = self.cache.as_ref().unwrap();
         match (&mut w, after) {
-            (PWrite::DeleteSale { .. } | PWrite::DeleteProduct { .. }, _) => c.remove(coll, &id),
+            (PWrite::DeleteSale { .. } | PWrite::DeleteProduct { .. } | PWrite::DeletePrice { .. }, _) => c.remove(coll, &id),
             (PWrite::CreateProduct { track_num, .. }, Some(mut f)) => {
                 let n = track_num.unwrap_or_else(|| model::next_track_num(c.all(PRODUCTS).iter().map(|(d, _)| Product::from_doc(d, false).track_num)));
                 *track_num = Some(n);
@@ -658,6 +753,9 @@ impl W {
 
     /// Sends one write (and its audit row) as a single commit, then updates the cache.
     fn exec(&self, token: &str, w: PWrite) -> Result<WriteOk, FsError> {
+        if let PWrite::Catalog { kind, list, action, from, to } = &w {
+            return self.exec_catalog(token, kind, list, action, from, to);
+        }
         let (coll, id) = target(&w);
         let (cur, after) = self.fields_for(&w);
         let author = self.author();
@@ -674,7 +772,11 @@ impl W {
             server_time: vec!["timestamp"],
             pre: Pre::None,
         };
-        let entity = if coll == SALES { "sale" } else { "product" };
+        let entity = match coll {
+            SALES => "sale",
+            PRODUCTS => "product",
+            _ => "price_list",
+        };
         let opt = |m: &Option<Map<String, Value>>| m.clone().map(Value::Object).unwrap_or(Value::Null);
         let mut track = None;
         let (writes, new_fields): (Vec<Write>, Option<Map<String, Value>>) = match &w {
@@ -751,7 +853,35 @@ impl W {
                     Some(merged),
                 )
             }
-            PWrite::DeleteSale { .. } | PWrite::DeleteProduct { .. } => {
+            PWrite::CreatePrice { .. } => {
+                let f = after.clone().unwrap_or_default();
+                (vec![Write::Set { coll, id: id.clone(), fields: f.clone(), mask: None, server_time: vec![], pre: Pre::Missing }, audit(entity, "create", Value::Null, Value::Object(f.clone()))], Some(f))
+            }
+            PWrite::UpdatePrice { base, .. } => {
+                let f = after.clone().unwrap_or_default();
+                let mask: Vec<String> = f.keys().cloned().collect();
+                let mut payload = f.clone();
+                payload.remove("createdAt");
+                let pre = if base.is_empty() { Pre::Exists } else { Pre::UpdateTime(base.clone()) };
+                let mut merged = cur.clone().unwrap_or_default();
+                merged.extend(f.clone());
+                (vec![Write::Set { coll, id: id.clone(), fields: f, mask: Some(mask), server_time: vec![], pre }, audit(entity, "update", opt(&cur), Value::Object(payload))], Some(merged))
+            }
+            PWrite::SetPrice { price, .. } => {
+                let f = after.clone().unwrap_or_default();
+                let old = cur.as_ref().and_then(|c| c.get("price")).cloned().unwrap_or(Value::Null);
+                let mut merged = cur.clone().unwrap_or_default();
+                merged.extend(f.clone());
+                (
+                    vec![
+                        Write::Set { coll, id: id.clone(), fields: f, mask: Some(vec!["price".into(), "updatedAt".into()]), server_time: vec![], pre: Pre::Exists },
+                        audit(entity, "update", one("price", old), one("price", json!(price))),
+                    ],
+                    Some(merged),
+                )
+            }
+            PWrite::Catalog { .. } => unreachable!("sent by exec_catalog"),
+            PWrite::DeleteSale { .. } | PWrite::DeleteProduct { .. } | PWrite::DeletePrice { .. } => {
                 if cur.is_none() {
                     return Ok(WriteOk { id, queued: false, track_num: None, before: None });
                 }
@@ -768,7 +898,7 @@ impl W {
         let res = match fs.commit(token, writes) {
             Ok(r) => r,
             // A queued create that already went through before the connection dropped.
-            Err(FsError::Conflict) if matches!(w, PWrite::CreateSale { .. } | PWrite::CreateProduct { .. } | PWrite::Restore { .. }) => {
+            Err(FsError::Conflict) if matches!(w, PWrite::CreateSale { .. } | PWrite::CreateProduct { .. } | PWrite::CreatePrice { .. } | PWrite::Restore { .. }) => {
                 if let Ok(Some(d)) = fs.get(token, coll, &id) {
                     let n = Product::from_doc(&d, false).track_num;
                     self.cache.as_ref().unwrap().put(coll, &d, false);
@@ -791,13 +921,81 @@ impl W {
         }
         Ok(WriteOk { id, queued: false, track_num: track, before: None })
     }
+
+    /// Saves a brand or type list (and, for a rename, the prices that used the old name).
+    fn exec_catalog(&self, token: &str, kind: &str, list: &[String], action: &str, from: &str, to: &str) -> Result<WriteOk, FsError> {
+        let (doc, list_key, field) = cat_doc(kind);
+        let fs = self.fs.as_ref().unwrap();
+        let c = self.cache.as_ref().unwrap();
+        let at = iso_now();
+        let mut fields = Map::new();
+        fields.insert(list_key.into(), json!(list));
+        fields.insert("updatedAt".into(), json!(at));
+        let (before, after) = match action {
+            "create" => (Value::Null, one(field, json!(to))),
+            "delete" => (one(field, json!(from)), Value::Null),
+            _ => (one(field, json!(from)), one(field, json!(to))),
+        };
+        let audit_id = super::auto_id();
+        let mut writes = vec![
+            Write::Set { coll: SETTINGS, id: doc.into(), fields, mask: Some(vec![list_key.into(), "updatedAt".into()]), server_time: vec![], pre: Pre::None },
+            Write::Set {
+                coll: AUDIT,
+                id: audit_id.clone(),
+                fields: obj(json!({
+                    "entityType": "price_list", "entityId": "settings", "action": action, "before": before, "after": after,
+                    "author": self.author(), "timestampMillis": now_millis()
+                })),
+                mask: None,
+                server_time: vec!["timestamp"],
+                pre: Pre::None,
+            },
+        ];
+        // A rename rewrites the field on every price that used the old name.
+        let mut renamed: Vec<Doc> = Vec::new();
+        if action == "update" && !from.trim().is_empty() {
+            for (mut d, _) in c.all(PRICES) {
+                if d.fields.get(field).and_then(Value::as_str).is_some_and(|v| v.trim().eq_ignore_ascii_case(from.trim())) {
+                    writes.push(Write::Set { coll: PRICES, id: d.id.clone(), fields: obj(one(field, json!(to.trim()))), mask: Some(vec![field.into()]), server_time: vec![], pre: Pre::Exists });
+                    d.fields.insert(field.into(), json!(to.trim()));
+                    renamed.push(d);
+                }
+            }
+        }
+        let mut times: Vec<String> = Vec::new();
+        let mut rest = writes;
+        while !rest.is_empty() {
+            let tail = rest.split_off(rest.len().min(COMMIT_MAX));
+            let res = fs.commit(token, rest)?;
+            times.extend(res.update_times);
+            rest = tail;
+        }
+        c.mark_seen(&audit_id, now_millis());
+        c.set_meta(&format!("price_{list_key}"), &serde_json::to_string(list).unwrap_or_default());
+        c.set_meta(&format!("price_{list_key}_at"), &at);
+        // update_times: settings, audit, then one per renamed price.
+        for (i, mut d) in renamed.into_iter().enumerate() {
+            d.update_time = times.get(i + 2).cloned().unwrap_or_default();
+            c.put(PRICES, &d, false);
+        }
+        Ok(WriteOk { id: doc.into(), queued: false, track_num: None, before: None })
+    }
 }
 
 fn target(w: &PWrite) -> (&'static str, String) {
     match w {
         PWrite::CreateSale { id, .. } | PWrite::UpdateSale { id, .. } | PWrite::DeleteSale { id } => (SALES, id.clone()),
         PWrite::CreateProduct { id, .. } | PWrite::UpdateProduct { id, .. } | PWrite::SetStatus { id, .. } | PWrite::DeleteProduct { id } => (PRODUCTS, id.clone()),
-        PWrite::Restore { coll, id, .. } => (if coll == SALES { SALES } else { PRODUCTS }, id.clone()),
+        PWrite::Restore { coll, id, .. } => (
+            match coll.as_str() {
+                SALES => SALES,
+                PRICES => PRICES,
+                _ => PRODUCTS,
+            },
+            id.clone(),
+        ),
+        PWrite::CreatePrice { id, .. } | PWrite::UpdatePrice { id, .. } | PWrite::SetPrice { id, .. } | PWrite::DeletePrice { id } => (PRICES, id.clone()),
+        PWrite::Catalog { kind, .. } => (SETTINGS, cat_doc(kind).0.to_string()),
     }
 }
 
@@ -805,6 +1003,62 @@ fn describe(w: &PWrite) -> String {
     match w {
         PWrite::CreateSale { date, .. } | PWrite::UpdateSale { date, .. } => format!("the {date} sale"),
         PWrite::CreateProduct { desc, .. } | PWrite::UpdateProduct { desc, .. } => format!("“{}”", desc.trim()),
+        PWrite::CreatePrice { model, .. } | PWrite::UpdatePrice { model, .. } => format!("“{}”", model.trim()),
+        PWrite::Catalog { kind, .. } => format!("the {} list", if kind == "types" { "type" } else { "brand" }),
         _ => "an entry".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn worker() -> W {
+        let (out, _) = crossbeam_channel::unbounded();
+        let (me, _) = crossbeam_channel::unbounded();
+        W { cfg: PortalSettings::default(), fs: None, cache: Some(Cache::in_memory()), session: None, data_dir: PathBuf::new(), out, me, cancel: Default::default(), st: Status::default() }
+    }
+
+    fn price(id: &str, brand: &str, model: &str) -> Doc {
+        Doc { id: id.into(), fields: obj(json!({ "brand": brand, "type": "Mouse", "model": model, "price": 500, "notes": "", "createdAt": "2026-01-02T03:04:05.000Z", "updatedAt": "2026-01-02T03:04:05.000Z" })), update_time: "t0".into() }
+    }
+
+    #[test]
+    fn renaming_a_brand_rewrites_its_prices() {
+        let mut w = worker();
+        let c = w.cache.as_ref().unwrap();
+        c.put(PRICES, &price("a", "Asus", "X1"), false);
+        c.put(PRICES, &price("b", "asus ", "X2"), false);
+        c.put(PRICES, &price("c", "Dell", "D1"), false);
+        let list = vec!["ASUS ROG".to_string(), "Dell".to_string()];
+        w.apply_locally(PWrite::Catalog { kind: "brands".into(), list: list.clone(), action: "update".into(), from: "Asus".into(), to: "ASUS ROG".into() }, false);
+        let c = w.cache.as_ref().unwrap();
+        let brand = |id: &str| c.get(PRICES, id).unwrap().0.fields["brand"].as_str().unwrap().to_string();
+        assert_eq!(brand("a"), "ASUS ROG");
+        assert_eq!(brand("b"), "ASUS ROG");
+        assert_eq!(brand("c"), "Dell");
+        assert_eq!(c.meta("price_brands").unwrap(), serde_json::to_string(&list).unwrap());
+    }
+
+    #[test]
+    fn price_edits_keep_created_and_stamp_updated() {
+        let w = worker();
+        w.cache.as_ref().unwrap().put(PRICES, &price("a", "Asus", "X1"), false);
+        let (_, after) = w.fields_for(&PWrite::UpdatePrice { id: "a".into(), base: String::new(), brand: "Asus".into(), typ: "Mouse".into(), model: " X1 Pro ".into(), price: 650, notes: String::new() });
+        let f = after.unwrap();
+        assert_eq!(f["createdAt"], "2026-01-02T03:04:05.000Z");
+        assert_ne!(f["updatedAt"], "2026-01-02T03:04:05.000Z");
+        assert_eq!(f["model"], "X1 Pro");
+        assert_eq!(f["price"], 650);
+        let (_, quick) = w.fields_for(&PWrite::SetPrice { id: "a".into(), price: 700 });
+        assert_eq!(quick.unwrap().keys().cloned().collect::<Vec<_>>(), vec!["price".to_string(), "updatedAt".to_string()]);
+    }
+
+    #[test]
+    fn queued_price_writes_round_trip() {
+        let w = PWrite::Catalog { kind: "types".into(), list: vec!["RAM".into()], action: "create".into(), from: String::new(), to: "RAM".into() };
+        let back: PWrite = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+        assert!(matches!(back, PWrite::Catalog { ref kind, .. } if kind == "types"));
+        assert_eq!(target(&back), (SETTINGS, "price_list_types".to_string()));
     }
 }

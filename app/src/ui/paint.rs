@@ -284,6 +284,8 @@ pub enum Glass {
     Menu,
     /// `.toast` / `.batchbar` `.glass-strong`: glass-shadow.
     Toast,
+    /// A Price list tile on the panel: a light shadow that deepens with `lift` (hover).
+    Tile(u8),
 }
 
 /// What a frosted surface sees behind it, roughly: the main panel over the canvas.
@@ -326,6 +328,16 @@ pub fn glass_shapes(ppp: f32, rect: Rect, r: f32, kind: Glass, opacity: f32) -> 
                 out.push(shadow_shape(rect, r, 16.0, 36.0, -8.0, o(k.shadow(0.18))));
             }
         }
+        Glass::Tile(lift) => {
+            let l = lift as f32 / 255.0;
+            if dark {
+                out.push(shadow_shape(rect, r, 1.0, 2.0, 0.0, o(rgba(0, 0, 0, 0.22))));
+                out.push(shadow_shape(rect, r, 6.0 + 6.0 * l, 16.0 + 12.0 * l, -4.0, o(rgba(0, 0, 0, 0.22 + 0.2 * l))));
+            } else {
+                out.push(shadow_shape(rect, r, 1.0, 2.0, 0.0, o(k.shadow(0.05))));
+                out.push(shadow_shape(rect, r, 6.0 + 6.0 * l, 16.0 + 12.0 * l, -4.0, o(k.shadow(0.06 + 0.08 * l))));
+            }
+        }
         Glass::Toast => {
             if dark {
                 out.push(shadow_shape(rect, r, 1.0, 1.0, 0.0, o(rgba(0, 0, 0, 0.25))));
@@ -341,8 +353,13 @@ pub fn glass_shapes(ppp: f32, rect: Rect, r: f32, kind: Glass, opacity: f32) -> 
     let [s0, s1, s2] = k.sheen;
     let (top, h) = (rect.top(), rect.height().max(1.0));
     let mid = if dark { 0.38 } else { 0.40 };
+    let see_through = dark && matches!(kind, Glass::Tile(_));
     out.push(rounded_mesh_shape(ppp, rect, r, &|p: Pos2| {
         let y = ((p.y - top) / h).clamp(0.0, 1.0);
+        if see_through {
+            // Dark tiles let the panel's colour through: a faint white wash, brighter on top.
+            return o(rgba(255, 255, 255, 0.075 - 0.04 * y));
+        }
         let a = if y < mid { s0 + (s1 - s0) * y / mid } else { s1 + (s2 - s1) * (y - mid) / (1.0 - mid) };
         o(over(rgba(255, 255, 255, a), fill))
     }));

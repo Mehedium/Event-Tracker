@@ -110,11 +110,12 @@ pub fn seed(c: &mut Cache, now: NaiveDateTime) {
 
     // Price list: a few hundred products across the brands and types.
     let mut prices = Vec::new();
-    let models = ["Pro", "Lite", "Plus", "Max", "Air", "X", "S", "Neo", "Edge", "Prime"];
+    let series = ["Pro", "Lite", "Plus", "Max", "Air", "X", "S", "Neo", "Edge", "Prime", "", "", ""];
     for i in 0..320 {
         let brand = *r.pick(&BRANDS);
         let typ = *r.pick(&TYPES);
-        let model_name = format!("{} {}{}", typ_short(typ), r.pick(&models), r.range(1, 99));
+        let code: String = (0..2).map(|_| (b'A' + (r.next() % 26) as u8) as char).collect();
+        let model_name = format!("{code}-{} {}", r.range(10, 990), r.pick(&series)).trim().to_string();
         let price = r.range(3, 900) * 50;
         let notes = if r.chance(20) { *r.pick(&["Stock low", "New arrival", "1 year warranty", "Price checked today"]) } else { "" };
         let at = (now - Duration::days(r.range(0, 120))).format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
@@ -131,13 +132,4 @@ pub fn seed(c: &mut Cache, now: NaiveDateTime) {
     c.set_meta("anchor", "demo");
     c.set_meta("last_full", &super::now_millis().to_string());
     c.set_meta("synced_at", &super::now_millis().to_string());
-}
-
-fn typ_short(t: &str) -> &str {
-    match t {
-        "Cables & Adapters" => "Cable",
-        "Hard Drive" => "HDD",
-        "Power Supply" => "PSU",
-        other => other,
-    }
 }

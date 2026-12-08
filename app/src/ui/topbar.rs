@@ -17,9 +17,11 @@ pub fn narrow(width: f32) -> bool {
     width < 760.0
 }
 
-pub fn height(width: f32) -> f32 {
+/// `tabs`: the page tabs show (portal on); `filters`: the Events filters show.
+/// Narrow, each gets a row of its own under the brand and tools.
+pub fn height(width: f32, tabs: bool, filters: bool) -> f32 {
     if narrow(width) {
-        8.0 + 34.0 + 6.0 + 26.0 + 8.0
+        8.0 + 34.0 + if tabs { 6.0 + 30.0 } else { 0.0 } + if filters { 6.0 + 26.0 } else { 0.0 } + 8.0
     } else {
         52.0
     }
@@ -102,13 +104,15 @@ impl App {
         if self.portal_on() {
             let pages = super::Page::ALL;
             let sel = pages.iter().position(|p| *p == self.page).unwrap_or(0);
-            let tx0 = x + if width >= 1080.0 { 20.0 } else { 12.0 };
+            let (tx0, tcy) = if nar { (screen.left() + 8.0, row1.bottom() + 6.0 + 15.0) } else { (x + if width >= 1080.0 { 20.0 } else { 12.0 }, cy) };
             let labels: Vec<&str> = pages.iter().map(|p| p.label()).collect();
-            let (hit, r) = w::tabs_tips(ui, Id::unique("pages"), tx0, cy, &labels, sel, &["Ctrl 1", "Ctrl 2", "Ctrl 3", "Ctrl 4"]);
+            let (hit, r) = w::tabs_tips(ui, Id::unique("pages"), tx0, tcy, &labels, sel, &["Ctrl 1", "Ctrl 2", "Ctrl 3", "Ctrl 4"]);
             if let Some(i) = hit {
                 self.set_page(&ctx, pages[i]);
             }
-            x = r.right();
+            if !nar {
+                x = r.right();
+            }
         }
         let events = self.page == super::Page::Events;
 
@@ -161,7 +165,8 @@ impl App {
             return;
         }
         // Filters: after the brand, or on their own row when narrow.
-        let (fx, fcy) = if nar { (screen.left() + 8.0, row1.bottom() + 6.0 + 13.0) } else { (x + 12.0 + if width >= 1080.0 { 12.0 } else { 0.0 }, cy) };
+        let tabs_h = if self.portal_on() { 6.0 + 30.0 } else { 0.0 };
+        let (fx, fcy) = if nar { (screen.left() + 8.0, row1.bottom() + tabs_h + 6.0 + 13.0) } else { (x + 12.0 + if width >= 1080.0 { 12.0 } else { 0.0 }, cy) };
         let picked = self.shop_filter.and_then(|id| self.model.shops.iter().find(|s| s.id == id)).map(|s| (s.name.clone(), w::shop_color(&s.color)));
         let shop_open = self.menu.is_some_and(|m| m.0 == Menu::Shop);
         let (sr, srect) = filter_btn(

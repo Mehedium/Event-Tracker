@@ -19,6 +19,11 @@ pub enum PThen {
     SaveProduct { edit: bool },
     Status { id: String, status: String, prev: String, label: String },
     DeleteProduct { label: String },
+    SavePrice { id: String, before: Option<crate::portal::PriceItem>, label: String },
+    SetPrice { id: String, prev: i64, price: i64, label: String },
+    DeletePrice { label: String },
+    /// A brand / type list change: the toast, and how to undo it.
+    Catalog { title: String, undo: Option<PWrite> },
     Undo,
 }
 
@@ -92,6 +97,8 @@ impl App {
                 // Optimistic status changes stay until the model agrees (or a write fails).
                 self.wl.overrides.retain(|id, st| m.products.iter().any(|p| &p.id == id && &p.status != st));
                 self.wl.hidden.retain(|id| m.products.iter().any(|p| &p.id == id));
+                self.pl.overrides.retain(|id, v| m.prices.iter().any(|p| &p.id == id && p.price != *v));
+                self.pl.hidden.retain(|id| m.prices.iter().any(|p| &p.id == id));
                 self.pm = m;
             }
             PMsg::Notice(s) => self.toast(ctx, s, ToastOpts { ms: Some(8000), ..Default::default() }),
@@ -157,6 +164,33 @@ impl App {
                 let action = ok.before.map(|fields| ("Undo".to_string(), ToastAction::Portal(PWrite::Restore { coll: crate::portal::PRODUCTS.into(), id: ok.id.clone(), fields })));
                 self.toast(ctx, format!("{label} deleted"), ToastOpts { kind: ToastKind::Delete, body: offline, action, ..Default::default() });
             }
+            PThen::SavePrice { id, before, label } => {
+                self.pl.saving = false;
+                if self.dialog_open(DialogKind::Price) {
+                    self.close_dialog(ctx);
+                }
+                let undo = match &before {
+                    None => PWrite::DeletePrice { id: id.clone() },
+                    Some(b) => PWrite::UpdatePrice { id: id.clone(), base: String::new(), brand: b.brand.clone(), typ: b.typ.clone(), model: b.model.clone(), price: b.price, notes: b.notes.clone() },
+                };
+                if before.is_none() {
+                    self.pl.fresh.insert(id, ctx.input(|i| i.time));
+                }
+                let title = if before.is_some() { format!("{label} saved") } else { format!("{label} added") };
+                self.toast(ctx, title, ToastOpts { kind: ToastKind::Success, body: offline, action: Some(("Undo".into(), ToastAction::Portal(undo))), ..Default::default() });
+            }
+            PThen::SetPrice { id, prev, price, label } => {
+                let title = format!("{label}: {} → {}", money(prev as f64), money(price as f64));
+                self.toast(ctx, title, ToastOpts { kind: ToastKind::Success, body: offline, action: Some(("Undo".into(), ToastAction::Portal(PWrite::SetPrice { id, price: prev }))), ..Default::default() });
+            }
+            PThen::DeletePrice { label } => {
+                let action = ok.before.map(|fields| ("Undo".to_string(), ToastAction::Portal(PWrite::Restore { coll: crate::portal::PRICES.into(), id: ok.id.clone(), fields })));
+                self.toast(ctx, format!("{label} deleted"), ToastOpts { kind: ToastKind::Delete, body: offline, action, ..Default::default() });
+            }
+            PThen::Catalog { title, undo } => {
+                let action = undo.map(|u| ("Undo".to_string(), ToastAction::Portal(u)));
+                self.toast(ctx, title, ToastOpts { kind: ToastKind::Success, body: offline, action, ..Default::default() });
+            }
             PThen::Undo => {
                 if ok.queued {
                     self.toast(ctx, "Undone here", ToastOpts { body: offline, ..Default::default() });
@@ -168,7 +202,34 @@ impl App {
     fn portal_err(&mut self, ctx: &Context, then: PThen, e: WriteErr) {
         self.sale.saving = false;
         self.wl.saving = false;
+        self.pl.saving = false;
         match (&then, e) {
+            (PThen::SetPrice { id, label, .. }, e) => {
+                self.pl.overrides.remove(id);
+                let msg = match e {
+                    WriteErr::Deleted => "It was deleted on the web".to_string(),
+                    WriteErr::Conflict(_) => "It changed on the web".to_string(),
+                    WriteErr::Failed(m) => m,
+                };
+                self.error(ctx, &format!("Couldn't change the price of {label}"), &msg);
+            }
+            (PThen::DeletePrice { label }, e) => {
+                self.pl.hidden.clear();
+                let msg = match e {
+                    WriteErr::Deleted => format!("{label} was already deleted on the web"),
+                    WriteErr::Conflict(_) => "It changed on the web".to_string(),
+                    WriteErr::Failed(m) => m,
+                };
+                self.error(ctx, &format!("Couldn't delete {label}"), &msg);
+            }
+            (PThen::Catalog { .. }, e) => {
+                let msg = match e {
+                    WriteErr::Deleted | WriteErr::Conflict(_) => "A price changed on the web meanwhile. Synced; try again.".to_string(),
+                    WriteErr::Failed(m) => m,
+                };
+                self.portal.send(PCmd::Sync { full: false });
+                self.error(ctx, "Couldn't save the list", &msg);
+            }
             (PThen::Status { id, .. }, e) => {
                 self.wl.overrides.remove(id);
                 let msg = match e {
@@ -200,7 +261,7 @@ impl App {
                 self.error(ctx, "Couldn't undo", &msg);
             }
             (_, WriteErr::Deleted) => {
-                if self.dialog_open(DialogKind::Product) {
+                if self.dialog_open(DialogKind::Product) || self.dialog_open(DialogKind::Price) {
                     self.close_dialog(ctx);
                 }
                 self.sale.editing = None;
@@ -210,6 +271,7 @@ impl App {
                 let mine = match then {
                     PThen::SaveSale { .. } => self.sale.last_write.clone(),
                     PThen::SaveProduct { .. } => self.wl.last_write.clone(),
+                    PThen::SavePrice { .. } => self.pl.last_write.clone(),
                     _ => None,
                 };
                 if let Some(mine) = mine {
@@ -339,6 +401,7 @@ impl App {
             });
         };
         let is_sale = matches!(mine, PWrite::UpdateSale { .. });
+        let is_price = matches!(mine, PWrite::UpdatePrice { .. });
         let out = overlay::modal(
             ctx,
             ModalSpec { id: Id::unique("dlg-conflict"), width: 480.0, phase, confirm: false, body_height: None, icon: None, title: "Changed on the web" },
@@ -348,6 +411,17 @@ impl App {
                 if is_sale {
                     let s = Sale::from_doc(&theirs, false);
                     figures_row(ui, width, &[("Sale", s.sale), ("Cost", s.cost), ("Profit", s.profit)], None);
+                } else if is_price {
+                    let p = crate::portal::PriceItem::from_doc(&theirs, false);
+                    let k = t();
+                    let lines = [("Brand", p.brand.clone()), ("Type", p.typ.clone()), ("Model", p.model.clone()), ("Price", money(p.price as f64)), ("Notes", p.notes.clone())];
+                    for (l, v) in lines.iter().filter(|(_, v)| !v.trim().is_empty()) {
+                        let (r, _) = ui.allocate_exact_size(vec2(width, 20.0), Sense::hover());
+                        let gl = w::text(ui, l, font(size::SM, 400), k.text_tertiary);
+                        w::put_left(ui.painter(), &gl, r.left(), r.center().y, k.text_tertiary);
+                        let gv = w::trunc(ui, v, font(size::BASE, 400), k.text_primary, width - 80.0);
+                        w::put_left(ui.painter(), &gv, r.left() + 80.0, r.center().y, k.text_primary);
+                    }
                 } else {
                     let p = crate::portal::Product::from_doc(&theirs, false);
                     let k = t();
@@ -368,9 +442,19 @@ impl App {
                 let w = match mine {
                     PWrite::UpdateSale { id, date, sale, cost, profit, .. } => PWrite::UpdateSale { id, base: theirs.update_time.clone(), date, sale, cost, profit },
                     PWrite::UpdateProduct { id, shop, desc, sn, note, when, .. } => PWrite::UpdateProduct { id, base: theirs.update_time.clone(), shop, desc, sn, note, when },
+                    PWrite::UpdatePrice { id, brand, typ, model, price, notes, .. } => PWrite::UpdatePrice { id, base: theirs.update_time.clone(), brand, typ, model, price, notes },
                     other => other,
                 };
-                let then = if is_sale {
+                let then = if is_price {
+                    let before = crate::portal::PriceItem::from_doc(&theirs, false);
+                    self.pl.saving = true;
+                    self.pl.last_write = Some(w.clone());
+                    let label = match &w {
+                        PWrite::UpdatePrice { model, .. } => format!("“{model}”"),
+                        _ => String::new(),
+                    };
+                    PThen::SavePrice { id: before.id.clone(), before: Some(before), label }
+                } else if is_sale {
                     let before = Sale::from_doc(&theirs, false);
                     self.sale.saving = true;
                     self.sale.last_write = Some(w.clone());

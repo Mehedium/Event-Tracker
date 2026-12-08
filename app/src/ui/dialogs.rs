@@ -118,6 +118,8 @@ impl App {
             DialogKind::Updates => self.updates_dialog(ctx, phase),
             DialogKind::Settings => self.settings_dialog(ctx, phase),
             DialogKind::Product => self.product_dialog(ctx, phase),
+            DialogKind::Price => self.price_dialog(ctx, phase),
+            DialogKind::Catalog => self.catalog_dialog(ctx, phase),
             DialogKind::SameDay => self.same_day_dialog(ctx, phase),
             DialogKind::Conflict => self.conflict_dialog(ctx, phase),
         };

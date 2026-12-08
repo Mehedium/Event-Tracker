@@ -15,7 +15,7 @@ pub mod fs;
 pub mod model;
 pub mod worker;
 
-pub use model::{PortalModel, Product, Sale};
+pub use model::{PortalModel, PriceItem, Product, Sale};
 pub use worker::{spawn, Handle, PCmd, PMsg, PWrite, WriteErr, WriteOk};
 
 /// Collections the portal pages use. Names match the web portal.

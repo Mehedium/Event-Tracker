@@ -29,11 +29,13 @@ pub struct Settings {
     /// Shown in the window title and the top bar; blank shows only "Event Tracker".
     pub business_name: String,
     pub portal: PortalSettings,
+    /// Price list shows the tile grid instead of the list.
+    pub price_grid: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: Theme::Light, check_at_startup: true, business_name: String::new(), portal: PortalSettings::default() }
+        Settings { theme: Theme::Light, check_at_startup: true, business_name: String::new(), portal: PortalSettings::default(), price_grid: false }
     }
 }
 

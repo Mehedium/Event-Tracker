@@ -12,6 +12,7 @@ mod icons;
 mod overlay;
 mod paint;
 mod portal_ui;
+mod prices;
 mod sales;
 mod settings_dlg;
 mod shoplist;
@@ -62,6 +63,10 @@ pub enum DialogKind {
     Settings,
     /// Warranty log: add or edit an item.
     Product,
+    /// Price list: add or edit a price.
+    Price,
+    /// Price list: the brand and type lists.
+    Catalog,
     /// Add sale: that date already has a sale.
     SameDay,
     /// A save was refused because the web changed the entry first.
@@ -74,17 +79,19 @@ pub enum Page {
     Events,
     Sales,
     Warranty,
+    Prices,
 }
 
 impl Page {
     /// In tab order (Ctrl 1, 2, 3…).
-    pub const ALL: [Page; 3] = [Page::Events, Page::Sales, Page::Warranty];
+    pub const ALL: [Page; 4] = [Page::Events, Page::Sales, Page::Warranty, Page::Prices];
 
     pub fn label(self) -> &'static str {
         match self {
             Page::Events => "Events",
             Page::Sales => "Add sale",
             Page::Warranty => "Warranty log",
+            Page::Prices => "Price list",
         }
     }
 }
@@ -127,6 +134,10 @@ pub enum ConfirmRun {
     DeleteProduct { id: String, label: String },
     /// Warranty log: switch an item straight between Sold and Returned.
     SwitchStatus { id: String, status: &'static str, prev: String, label: String },
+    /// Price list: delete a price.
+    DeletePrice { id: String, label: String },
+    /// Price list: remove a brand (or type) from its list.
+    RemoveCatalog { types: bool, name: String },
 }
 
 struct Confirm {
@@ -248,6 +259,7 @@ pub struct App {
     p_pending: HashMap<u64, portal_ui::PThen>,
     sale: sales::SaleUi,
     wl: warranty::WarrantyUi,
+    pl: prices::PricesUi,
     settings_ui: settings_dlg::SettingsUi,
     conflict: Option<portal_ui::ConflictUi>,
     same_day: Option<portal_ui::SameDayUi>,
@@ -321,6 +333,7 @@ impl App {
             p_pending: HashMap::new(),
             sale: Default::default(),
             wl: Default::default(),
+            pl: Default::default(),
             settings_ui: Default::default(),
             conflict: None,
             same_day: None,
@@ -626,6 +639,8 @@ impl App {
             ConfirmRun::Move { id, shop } => self.run(Op::ChangeShop { id, shop }, Then::ChangeShop),
             ConfirmRun::DeleteProduct { id, label } => self.wl_delete(id, label),
             ConfirmRun::SwitchStatus { id, status, prev, label } => self.wl_set_status(id, status, prev, label),
+            ConfirmRun::DeletePrice { id, label } => self.pl_delete(id, label),
+            ConfirmRun::RemoveCatalog { types, name } => self.pl_catalog_remove(types, name),
         }
     }
 
@@ -663,7 +678,7 @@ impl App {
                 }
             }
             DialogKind::Settings => self.settings_ui = settings_dlg::SettingsUi::open(&self.settings),
-            DialogKind::Entry | DialogKind::Product | DialogKind::SameDay | DialogKind::Conflict => {}
+            DialogKind::Entry | DialogKind::Product | DialogKind::Price | DialogKind::Catalog | DialogKind::SameDay | DialogKind::Conflict => {}
         }
         ctx.memory_mut(|m| {
             if let Some(f) = m.focused() {
@@ -723,6 +738,11 @@ impl App {
         self.page = p;
         self.page_since = Self::now(ctx);
         self.menu = None;
+        self.pl.close_menu();
+        self.wl.close_menu();
+        if p == Page::Prices {
+            self.pl.focus_search = true;
+        }
         if p != Page::Events && self.pm.account.is_some() {
             self.portal.send(crate::portal::PCmd::Sync { full: false });
         }
@@ -748,6 +768,7 @@ impl App {
                 Page::Events => self.open(ctx, DialogKind::New),
                 Page::Warranty => self.open_product(ctx, None),
                 Page::Sales => self.sale.focus = Some(sales::Field::Sale),
+                Page::Prices => self.open_price(ctx, None),
             }
             return;
         }
@@ -894,7 +915,7 @@ impl App {
         if self.shops_ui.colors.take().is_some() {
             return true;
         }
-        self.wl.close_menu()
+        self.wl.close_menu() || self.pl.close_menu()
     }
 
     // ── Window state ───────────────────────────────────────────────────────
@@ -975,7 +996,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.keys(&ctx);
         let screen = ctx.content_rect();
-        let top_h = topbar::height(screen.width());
+        let top_h = topbar::height(screen.width(), self.portal_on(), self.page == Page::Events);
         let panel = egui::Rect::from_min_max(egui::pos2(screen.left() + 8.0, screen.top() + top_h), egui::pos2(screen.right() - 8.0, screen.bottom() - 8.0));
         self.backdrop.paint(ui.painter(), screen, panel);
         self.topbar(ui, screen, top_h);
@@ -993,6 +1014,7 @@ impl eframe::App for App {
             Page::Events => {}
             Page::Sales => self.sales_page(ui, panel),
             Page::Warranty => self.warranty_page(ui, panel),
+            Page::Prices => self.prices_page(ui, panel),
         }
         self.batch_bar(&ctx);
         self.dialogs(&ctx);

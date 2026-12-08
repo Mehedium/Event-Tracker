@@ -58,6 +58,49 @@ fn s(m: &Map<String, Value>, k: &str) -> String {
     }
 }
 
+/// One `price_list` row: whole Tk, brand and type from the shared lists.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PriceItem {
+    pub id: String,
+    pub brand: String,
+    pub typ: String,
+    pub model: String,
+    pub price: i64,
+    pub notes: String,
+    pub created_at: String,
+    /// ISO time the web or this app last changed it ("" when unknown).
+    pub updated_at: String,
+    pub update_time: String,
+    pub pending: bool,
+    /// Lower-cased text the search box matches against.
+    pub hay: String,
+}
+
+impl PriceItem {
+    pub fn from_doc(d: &Doc, pending: bool) -> PriceItem {
+        let f = &d.fields;
+        let (brand, typ, model, notes) = (s(f, "brand").trim().to_string(), s(f, "type").trim().to_string(), s(f, "model").trim().to_string(), s(f, "notes").trim().to_string());
+        let price = num(f, "price").round() as i64;
+        let hay = format!("{brand} {typ} {model} {notes} {price}").to_lowercase();
+        PriceItem { id: d.id.clone(), brand, typ, model, price, notes, created_at: s(f, "createdAt"), updated_at: s(f, "updatedAt"), update_time: d.update_time.clone(), pending, hay }
+    }
+
+    /// Milliseconds of `updated_at`, for "3 days ago".
+    pub fn updated_millis(&self) -> Option<i64> {
+        chrono::DateTime::parse_from_rfc3339(&self.updated_at).ok().map(|d| d.timestamp_millis())
+    }
+}
+
+/// The web portal's lists when `settings/price_list_brands` / `_types` don't exist yet.
+pub const DEFAULT_BRANDS: [&str; 24] = [
+    "Apple", "Samsung", "Xiaomi", "Realme", "Vivo", "Oppo", "OnePlus", "Google Pixel", "Dell", "HP", "Lenovo", "Asus", "Acer", "Anker", "Baseus", "Havit", "A4Tech", "Logitech", "TP-Link",
+    "SanDisk", "Transcend", "Gigabyte", "MSI", "Corsair",
+];
+pub const DEFAULT_TYPES: [&str; 19] = [
+    "Keyboard", "Mouse", "Monitor", "Headphone", "Speaker", "RAM", "SSD", "Hard Drive", "Motherboard", "Processor", "Graphics Card", "Power Supply", "Casing", "UPS", "Router", "Printer", "Webcam",
+    "Cables & Adapters", "Accessories",
+];
+
 impl Sale {
     pub fn from_doc(d: &Doc, pending: bool) -> Sale {
         let f = &d.fields;
@@ -132,6 +175,10 @@ pub struct PortalModel {
     pub error: Option<String>,
     pub queued: usize,
     pub signing_in: bool,
+    /// Brand, then model, case ignored.
+    pub prices: Vec<PriceItem>,
+    pub price_brands: Vec<String>,
+    pub price_types: Vec<String>,
 }
 
 impl PortalModel {

@@ -148,9 +148,11 @@ impl App {
         let k = t();
         let now = ctx.input(|i| i.time);
 
-        // ── Control row ──
+        // ── Control row (narrow: search, add and refresh; the filters below) ──
+        let narrow = panel.width() < 760.0;
         let cy = panel.top() + 12.0 + 15.0;
-        let sr = Rect::from_min_size(pos2(panel.left() + 12.0, cy - 15.0), vec2(240.0_f32.min(panel.width() * 0.3), 30.0));
+        let sw = if narrow { panel.width() - 24.0 - 30.0 - 8.0 - 30.0 - 8.0 } else { 240.0_f32.min(panel.width() * 0.3) };
+        let sr = Rect::from_min_size(pos2(panel.left() + 12.0, cy - 15.0), vec2(sw, 30.0));
         let sid = Id::unique("wl-search");
         if std::mem::take(&mut self.wl.focus_search) {
             ctx.memory_mut(|m| m.request_focus(sid));
@@ -159,9 +161,10 @@ impl App {
         let search_focused = so.resp.has_focus();
         let shop_open = self.wl.menu.is_some_and(|m| m.0 == WlMenu::Shop);
         let pill = self.wl.shop.as_ref().map(|s| (s.as_str(), shop_color(s)));
-        let (sresp, srect) = super::topbar::filter_btn(ui, Id::unique("wl-shop"), sr.right() + 8.0, cy, pill.is_none().then_some("All shops"), pill, shop_open);
+        let (fx, fcy) = if narrow { (panel.left() + 12.0, cy + 38.0) } else { (sr.right() + 8.0, cy) };
+        let (sresp, srect) = super::topbar::filter_btn(ui, Id::unique("wl-shop"), fx, fcy, pill.is_none().then_some("All shops"), pill, shop_open);
         let status_open = self.wl.menu.is_some_and(|m| m.0 == WlMenu::Status);
-        let (stresp, strect) = super::topbar::filter_btn(ui, Id::unique("wl-status"), srect.right() + 6.0, cy, Some(STATUS[self.wl.status]), None, status_open);
+        let (stresp, strect) = super::topbar::filter_btn(ui, Id::unique("wl-status"), srect.right() + 6.0, fcy, Some(STATUS[self.wl.status]), None, status_open);
         if sresp.clicked() {
             self.wl.menu = if shop_open { None } else { Some((WlMenu::Shop, now, srect)) };
             self.wl.shop_list = ShopList::new("wl-shops");
@@ -172,7 +175,7 @@ impl App {
         if self.wl.shop.is_some() || self.wl.status != 0 || !self.wl.q.is_empty() {
             let b = Btn::new("Reset").sm().kind(Kind::Ghost);
             let bw = b.measure(ui);
-            if b.id("wl-reset").show_at(ui, Rect::from_min_size(pos2(strect.right() + 6.0, cy - 13.0), vec2(bw, 26.0))).clicked() {
+            if b.id("wl-reset").show_at(ui, Rect::from_min_size(pos2(strect.right() + 6.0, fcy - 13.0), vec2(bw, 26.0))).clicked() {
                 self.wl.shop = None;
                 self.wl.status = 0;
                 self.wl.q.clear();
@@ -180,23 +183,28 @@ impl App {
         }
         let rr = Rect::from_min_size(pos2(panel.right() - 12.0 - 30.0, cy - 15.0), vec2(30.0, 30.0));
         self.refresh_btn(ui, rr);
-        let add = Btn::new("Add item").icon(Icon::Plus, 15.0).kind(Kind::Primary);
-        let aw = add.measure(ui);
+        let add = Btn::new(if narrow { "" } else { "Add item" }).icon(Icon::Plus, 15.0).kind(Kind::Primary);
+        let aw = if narrow { 30.0 } else { add.measure(ui) };
         let ar = Rect::from_min_size(pos2(rr.left() - 8.0 - aw, cy - 15.0), vec2(aw, 30.0));
-        let a = add.id("wl-add").show_at(ui, ar);
+        let a = add.width(aw).id("wl-add").show_at(ui, ar);
         w::tip(&a, "Add item", Some("Ctrl N"));
         if a.clicked() {
             self.open_product(&ctx, None);
         }
 
         // ── Columns ──
-        let top = panel.top() + 54.0;
+        let top = panel.top() + 54.0 + if narrow { 38.0 } else { 0.0 };
         let left = panel.left() + 12.0;
         let width = panel.width() - 24.0;
-        let fixed = [64.0, 104.0, 132.0, 0.0, 0.0, 180.0, 72.0];
-        let rest = (width - fixed.iter().sum::<f32>()).max(120.0);
-        let serial_w = (rest * 0.36).clamp(96.0, 240.0);
-        let wd = [64.0, 104.0, 132.0, rest - serial_w, serial_w, 180.0, 72.0];
+        // Narrow: #, the item (shop and serial underneath) and the status buttons.
+        let wd = if narrow {
+            [52.0, 0.0, 0.0, (width - 52.0 - 160.0).max(80.0), 0.0, 160.0, 0.0]
+        } else {
+            let fixed = [64.0, 104.0, 132.0, 0.0, 0.0, 180.0, 72.0];
+            let rest = (width - fixed.iter().sum::<f32>()).max(120.0);
+            let serial_w = (rest * 0.36).clamp(96.0, 240.0);
+            [64.0, 104.0, 132.0, rest - serial_w, serial_w, 180.0, 72.0]
+        };
         let mut x = [left; 8];
         for i in 0..7 {
             x[i + 1] = x[i] + wd[i];
@@ -207,6 +215,9 @@ impl App {
         p.hline(head.left()..=head.right(), head.bottom() - 0.5, Stroke::new(1.0, k.divider));
         let hf = font(size::XS, 600);
         for (i, (label, center)) in [("#", true), ("Date", true), ("Shop", true), ("Item", false), ("Serial", false), ("Status", true)].iter().enumerate() {
+            if wd[i] <= 0.0 {
+                continue;
+            }
             let c = cell(i, head.top(), HEAD_H);
             let g = w::text(ui, label, hf.clone(), k.text_tertiary);
             if *center {
@@ -226,10 +237,14 @@ impl App {
                 let t0 = body.top() + 4.0 + r as f32 * ROW_H;
                 let c = |i: usize| cell(i, t0, ROW_H);
                 w::shimmer(&child, Rect::from_center_size(c(0).center(), vec2(36.0, 10.0)), 5.0);
-                w::shimmer(&child, Rect::from_center_size(c(1).center(), vec2(64.0, 10.0)), 5.0);
-                w::shimmer(&child, Rect::from_center_size(c(2).center(), vec2(80.0, 20.0)), 6.0);
+                if !narrow {
+                    w::shimmer(&child, Rect::from_center_size(c(1).center(), vec2(64.0, 10.0)), 5.0);
+                    w::shimmer(&child, Rect::from_center_size(c(2).center(), vec2(80.0, 20.0)), 6.0);
+                }
                 w::shimmer(&child, Rect::from_min_size(pos2(c(3).left() + 8.0, c(3).center().y - 5.0), vec2((c(3).width() - 40.0).max(0.0) * (0.55 + 0.3 * ((r * 7 % 5) as f32 / 5.0)), 10.0)), 5.0);
-                w::shimmer(&child, Rect::from_min_size(pos2(c(4).left() + 8.0, c(4).center().y - 5.0), vec2((c(4).width() - 40.0).max(0.0) * (0.3 + 0.4 * ((r * 3 % 4) as f32 / 4.0)), 10.0)), 5.0);
+                if !narrow {
+                    w::shimmer(&child, Rect::from_min_size(pos2(c(4).left() + 8.0, c(4).center().y - 5.0), vec2((c(4).width() - 40.0).max(0.0) * (0.3 + 0.4 * ((r * 3 % 4) as f32 / 4.0)), 10.0)), 5.0);
+                }
                 w::shimmer(&child, Rect::from_center_size(c(5).center(), vec2(130.0, 22.0)), 7.0);
             }
             self.wl_menus(&ctx);
@@ -346,6 +361,7 @@ impl App {
                 let g = w::text(ui, &pr.track_num.to_string(), num(size::BASE, 400), k.text_secondary);
                 w::put_center(&pt, &g, pos2(c(0).center().x, cy), k.text_secondary);
                 // Date over time.
+                if !narrow {
                 let gd = w::text(ui, &pr.date_display(), num(size::BASE, 400), k.text_primary);
                 let gt = w::text(ui, &pr.time_label, num(size::XS, 400), k.text_tertiary);
                 let cx = c(1).center().x;
@@ -355,8 +371,9 @@ impl App {
                     pt.galley(pos2((cx - gd.size().x / 2.0).round(), (cy - 15.0).round()), gd, k.text_primary);
                     pt.galley(pos2((cx - gt.size().x / 2.0).round(), (cy + 1.5).round()), gt, k.text_tertiary);
                 }
+                }
                 // Shop pill, the same width on every row.
-                if !pr.shop.trim().is_empty() {
+                if !narrow && !pr.shop.trim().is_empty() {
                     let pw = c(2).width() - 16.0;
                     let r = Rect::from_center_size(pos2(c(2).center().x, cy), vec2(pw, 22.0));
                     w::shop_pill_at(ui, &pt, r, pr.shop.trim(), shop_color(&pr.shop));
@@ -367,7 +384,11 @@ impl App {
                 }
                 // Item over its note.
                 let ic = c(3);
-                let note = crate::format::one_line(pr.note.trim());
+                let note = if narrow {
+                    [pr.shop.trim(), pr.sn.trim(), pr.note.trim()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ")
+                } else {
+                    crate::format::one_line(pr.note.trim())
+                };
                 let gdsc = w::trunc(ui, &pr.desc, font(size::BASE, 500), k.text_primary, ic.width() - 16.0);
                 let mut cut = gdsc.elided;
                 if note.is_empty() {
@@ -385,7 +406,7 @@ impl App {
                 }
                 // Serial.
                 let sc = c(4);
-                if !pr.sn.trim().is_empty() {
+                if !narrow && !pr.sn.trim().is_empty() {
                     let g = w::trunc(ui, pr.sn.trim(), mono(size::SM), k.text_secondary, sc.width() - 16.0);
                     w::put_left(&pt, &g, sc.left() + 8.0, cy, k.text_secondary);
                     if g.elided {
@@ -412,7 +433,7 @@ impl App {
                 }
                 // Hover tools.
                 let tc = c(6);
-                let op = w::anim(ui, Id::unique(("wl-tools", &pr.id)), hovered || hl, w::T_FAST) * alpha;
+                let op = if narrow { 0.0 } else { w::anim(ui, Id::unique(("wl-tools", &pr.id)), hovered || hl, w::T_FAST) * alpha };
                 let dr = Rect::from_min_size(pos2(tc.right() - 8.0 - 28.0, cy - 14.0), vec2(28.0, 28.0));
                 let er = dr.translate(vec2(-30.0, 0.0));
                 let eb = TbBtn::new(Icon::Pencil).size(28.0, 28.0).radius(7.0).icon_size(14.0).show_faded(ui, er, Id::unique(("wl-ed", &pr.id)), op);

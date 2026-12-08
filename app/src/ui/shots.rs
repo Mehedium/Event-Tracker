@@ -92,6 +92,7 @@ impl Runner {
                 app.confirm = None;
                 app.menu = None;
                 app.wl.ed.picker = None;
+                app.pl.close_menu();
                 let acts = self.plan[self.at].actions.clone();
                 for (k, v) in &acts {
                     self.apply(app, ctx, k, v);
@@ -126,7 +127,7 @@ impl Runner {
                 let p = match v {
                     "sales" => Page::Sales,
                     "warranty" => Page::Warranty,
-                    "prices" => Page::Events, // until the Price list page exists
+                    "prices" => Page::Prices,
                     _ => Page::Events,
                 };
                 app.set_page(ctx, p);
@@ -179,6 +180,7 @@ impl Runner {
                 }
             }
             "wait" => self.wait = v.parse().unwrap_or(self.wait),
+            "grid" | "group" | "types" | "inline" | "quick" | "pdialog" | "q" => super::prices::PricesUi::shot(app, ctx, k, v),
             _ => {}
         }
     }
