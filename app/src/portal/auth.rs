@@ -198,7 +198,7 @@ pub fn sign_in(cfg: &PortalSettings, cancel: Arc<AtomicBool>) -> Result<Session,
                 let ok = get("state").as_deref() == Some(state.as_str()) && get("code").is_some();
                 let body = if ok { "Signed in. You can close this tab." } else { "Sign-in didn't complete. You can close this tab." };
                 let page = format!(
-                    "<!doctype html><meta charset=utf-8><title>Event Tracker</title><body style=\"font:15px system-ui;margin:3em;color:#333\">{body}</body>"
+                    "<!doctype html><meta charset=utf-8><title>PMCET</title><body style=\"font:15px system-ui;margin:3em;color:#333\">{body}</body>"
                 );
                 let _ = sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len()).as_bytes());
                 if let Some(e) = get("error") {

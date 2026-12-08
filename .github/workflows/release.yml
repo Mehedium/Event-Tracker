@@ -80,11 +80,11 @@ jobs:
         shell: pwsh
         run: |
           $out = New-Item -ItemType Directory -Force release
-          $exe = "app/target/release/EventTracker.exe"
+          $exe = "app/target/release/PMCET.exe"
           Copy-Item $exe "$out/PMCET-Single-win64.exe"
           # The zip holds only the exe, never a database: unpacking it over an install keeps the data.
           $stage = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/zip"
-          Copy-Item $exe "$stage/EventTracker.exe"
+          Copy-Item $exe "$stage/PMCET.exe"
           Compress-Archive -Path "$stage/*" -DestinationPath "$out/PMCET-Portable-win64.zip" -CompressionLevel Optimal
           $sums = Get-ChildItem $out -File | Where-Object Name -ne SHA256SUMS.txt | ForEach-Object {
             "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name

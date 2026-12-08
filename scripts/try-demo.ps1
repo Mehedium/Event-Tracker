@@ -10,10 +10,10 @@
 param([switch]$Fresh, [switch]$Debug)
 
 $root = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $root ("app\target\" + $(if ($Debug) { "debug" } else { "release" }) + "\EventTracker.exe")
+$exe = Join-Path $root ("app\target\" + $(if ($Debug) { "debug" } else { "release" }) + "\PMCET.exe")
 if (-not (Test-Path $exe)) { throw "Build first: cd app; cargo build --release" }
-if (Get-Process EventTracker -ErrorAction SilentlyContinue) {
-    Write-Warning "Event Tracker is already open. Close it first: only one copy runs at a time, so this would just bring that one to the front."
+if (Get-Process PMCET, EventTracker -ErrorAction SilentlyContinue) {
+    Write-Warning "PMCET is already open. Close it first: only one copy runs at a time, so this would just bring that one to the front."
     return
 }
 

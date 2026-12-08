@@ -11,12 +11,12 @@ It is a single Rust exe (egui), with no WebView and no web front end. It reads t
 - Keyboard: `↑`/`↓` move, `Enter` marks done, `Space` ticks, `Delete` deletes (press `Delete` again to confirm), `Ctrl+A` ticks all, `Esc` clears.
 - **History** keeps every resolve, reopen, edit and delete for 60 days.
 - **Backup & export**: CSV, JSON, a copy of the database, import JSON, restore a backup.
-- **Settings** (gear icon): the business name shown in the window title and the top bar. Blank shows "Event Tracker".
+- **Settings** (gear icon): the business name shown in the top bar. Blank shows "Event Tracker". The window title is always "PMCET".
 
 ## Installing on a PC
 
 1. Download `PMCET-Single-win64.exe` from the latest release.
-2. Put it in its own folder (for example `C:\PMCET`) and rename it to `EventTracker.exe`.
+2. Put it in its own folder (for example `C:\PMCET`) and rename it to `PMCET.exe`.
 3. Run it. `tracker.db` is created next to it.
 
 **Upgrading an old (Python) install:** open the old app and use its update button, or replace the old `EventTracker.exe` with the new one. `tracker.db` stays where it is and opens as before.
@@ -25,7 +25,7 @@ After that the app updates itself: it checks GitHub at startup and offers new ve
 
 ## Where the data lives
 
-- `tracker.db` next to `EventTracker.exe` (same as the old app).
+- `tracker.db` next to the exe (same as the old app).
 - If that folder can't be written to (for example under `Program Files`): `%LOCALAPPDATA%\PMCET\tracker.db`.
 - `PMCET_DATA_DIR` (environment variable) overrides both.
 - Backups go to a `backups` folder beside the database. Before every update the app writes `tracker_pre_update_v<version>_<time>.db` there and keeps the last 10.
@@ -37,7 +37,7 @@ When an update is installed the app:
 1. downloads the new exe and checks its SHA-256 against the release;
 2. flushes the database and writes a pre-update backup;
 3. blocks all further writes;
-4. swaps the exe (the old one is kept as `EventTracker.old.exe` until the new one has started) and restarts.
+4. swaps the exe (the old one is kept as `<name>.old.exe` until the new one has started) and restarts.
 
 The database file is never replaced or moved by an update. Schema changes are additive only and run once on start (`PRAGMA user_version`).
 
@@ -66,7 +66,7 @@ Needs Rust stable and the MSVC build tools (Windows SDK). No Node.
 ```powershell
 cd app
 cargo run                                   # debug build
-cargo build --release                       # app/target/release/EventTracker.exe
+cargo build --release                       # app/target/release/PMCET.exe
 cargo clippy --all-targets -- -D warnings
 cargo test                                  # database and updater tests
 ```

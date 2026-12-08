@@ -1,7 +1,7 @@
 //! Settings: the business name, and (revealed by clicking the version five times) the
 //! Firestore portal: project, keys, Google sign-in and the switch that shows its pages.
 
-use egui::{pos2, vec2, Align, Context, Id, Layout, Rect, Sense, Ui, ViewportCommand};
+use egui::{pos2, vec2, Align, Context, Id, Layout, Rect, Sense, Ui};
 
 use super::dialogs::field_label;
 use super::overlay::{self, ModalSpec, Phase};
@@ -143,7 +143,6 @@ impl App {
                     let name = self.settings_ui.name.trim().to_string();
                     if name != self.settings.business_name {
                         self.settings.business_name = name;
-                        ctx.send_viewport_cmd(ViewportCommand::Title(self.settings.window_title()));
                         self.save_settings();
                     }
                 }

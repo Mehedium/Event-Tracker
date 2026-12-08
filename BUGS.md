@@ -4,11 +4,11 @@ Found while testing. Fixed in batches.
 
 ## Open
 
-Items 1–20 (queued 2026-12-07/08) are built in three local commits (`bc76910`, `19bac20`, `6df7275`) and waiting for the user's test with dummy data. **No GitHub release until the user is satisfied.** The user calls the app **PMCET**; that is not a rename.
+Items 1–23 (queued 2026-12-07/08) are built and pushed to main without a tag, waiting for the user's test with dummy data (`scripts/try-demo.ps1`). **No GitHub release until the user is satisfied.** The app's name outside the app is **PMCET** for every install.
 
 **Testing aids (development only)**
 - **Demo mode:** `PMCET_DEMO=1` turns the portal pages on without Firestore. They read and write `portal_demo.db` beside `tracker.db`, seeded once with 14 shops, about 60 sales, 140 warranty items and 320 prices. Nothing goes over the network. Delete `portal_demo.db` for fresh dummy data.
-- **Screenshot runs:** `PMCET_SHOTS=<folder>` plus `PMCET_SHOT_PLAN="name|action,action;…"` set up each named state, save `<name>.png` and quit (actions are listed in `app/src/ui/shots.rs`). Popovers stay open without window focus during a run.
+- **Screenshot runs:** `PMCET_SHOTS=<folder>` plus `PMCET_SHOT_PLAN="name|action,action;…"` set up each named state, save `<name>.png` and quit (actions are listed in `app/src/ui/shots.rs`). Popovers stay open without window focus during a run, and a screenshot run skips the one-copy check, so it works while another copy is open.
 
 ## Queued changes: going public
 
@@ -60,6 +60,9 @@ Add sale and Product tracking pages inside the app, reading and writing the same
 
 ## Fixed
 
+- 2026-12-08 The app is PMCET outside the app for every install: window and taskbar title, `PMCET.exe` (file description, release zip, demo script) and the sign-in page title. The top bar and the Business name setting stay as they were; existing `EventTracker.exe` installs keep their name through updates.
+- 2026-12-08 Price list: an eye button (Ctrl+H) hides every price on the page as •••• (list, grid tiles, price popover); prices show again at every start. While hidden, price fields open empty and leaving one blank keeps the price.
+- 2026-12-08 Warranty log: sold rows tint green and returned rows red, so unmarked rows stand out plain; Sold and Returned share one width.
 - 2026-12-08 Add sale: boxes are Sale, Profit, Cost, each typed by hand (no auto-fill); Save spans the form; the form sits optically centred with the "No sale yet" chips under it; saving no longer waits for the network (the same-day check answers from a fresh cache, and writes go straight to the queue for a minute after a failed sync).
 - 2026-12-08 Warranty log: Serial has its own column with the note under the item; shop pills share one width; active Sold/Returned are tinted green/red; date and time pickers replace the typed field; delete and a straight Sold ↔ Returned switch ask first; toasts say what the database did ("#2051 marked as sold", "#2051 deleted", or "Not sent yet: no connection").
 - 2026-12-08 Toasts tinted by kind (green done, red delete, grey neutral) in both themes.

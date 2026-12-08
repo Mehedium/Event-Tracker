@@ -63,7 +63,7 @@ Schema changes: bump `SCHEMA_VERSION` in db.rs and add an additive step in `migr
 ## Building
 
 - Windows only. Rust stable + MSVC + Windows SDK. No Node.
-- `cd app; cargo build --release` → `app/target/release/EventTracker.exe` (single file, imports only Windows system DLLs).
+- `cd app; cargo build --release` → `app/target/release/PMCET.exe` (single file, imports only Windows system DLLs).
 - CI (`.github/workflows/release.yml`): every push runs clippy (`-D warnings`) and the tests; a `v*` tag also builds and publishes the release.
 
 ## Firestore portal (hidden module)

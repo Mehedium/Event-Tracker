@@ -19,7 +19,7 @@ pub struct Paths {
 
 impl Paths {
     pub fn resolve() -> Paths {
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("EventTracker.exe"));
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("PMCET.exe"));
         let exe_dir = exe.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
         let data_dir = if let Some(dir) = std::env::var_os("PMCET_DATA_DIR") {
             PathBuf::from(dir)

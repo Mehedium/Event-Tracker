@@ -5,7 +5,7 @@
 
 Open the app on it without touching the real database:
 
-    $env:PMCET_DATA_DIR = "<folder>"; & app/target/release/EventTracker.exe
+    $env:PMCET_DATA_DIR = "<folder>"; & app/target/release/PMCET.exe
 
 Same schema, timestamp format and notes JSON as app/src/db.rs. The data is fake.
 """

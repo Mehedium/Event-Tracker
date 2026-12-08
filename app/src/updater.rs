@@ -4,7 +4,7 @@
 //! environment is used if present, only to lift the rate limit on dev machines). Install: download the release's
 //! `PMCET-Single-win64.exe` through the API asset URL, check its SHA-256 (GitHub's `digest`,
 //! or `SHA256SUMS.txt`), back up the database, then swap the exe: Windows lets a running exe
-//! be renamed, so the old one becomes `EventTracker.old.exe` and the new one takes its name.
+//! be renamed, so the old one becomes `<name>.old.exe` and the new one takes its name.
 //! The new copy is started with `--after=<pid>`, waits for this process to exit, and deletes
 //! the old exe. Nothing but the exe file is ever touched; tracker.db and backups/ stay put.
 //!
@@ -248,7 +248,7 @@ impl Updater {
             }
         };
 
-        let stem = paths.exe.file_stem().and_then(|s| s.to_str()).unwrap_or("EventTracker").to_string();
+        let stem = paths.exe.file_stem().and_then(|s| s.to_str()).unwrap_or("PMCET").to_string();
         let new_path = paths.exe_dir.join(format!("{stem}.new.exe"));
         let old_path = paths.exe_dir.join(format!("{stem}.old.exe"));
         let _ = std::fs::remove_file(&new_path);
@@ -374,7 +374,7 @@ pub fn wait_for_predecessor() {
 /// Removes the previous exe and any unfinished download left beside this one.
 pub fn cleanup_leftovers(exe: &Path) {
     let Some(dir) = exe.parent() else { return };
-    let stem = exe.file_stem().and_then(|s| s.to_str()).unwrap_or("EventTracker").to_string();
+    let stem = exe.file_stem().and_then(|s| s.to_str()).unwrap_or("PMCET").to_string();
     let files = [dir.join(format!("{stem}.old.exe")), dir.join(format!("{stem}.new.exe"))];
     std::thread::spawn(move || {
         for _ in 0..20 {

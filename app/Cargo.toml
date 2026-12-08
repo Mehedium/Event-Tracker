@@ -2,12 +2,12 @@
 name = "event-tracker"
 version = "2.1.0"
 edition = "2021"
-description = "Event Tracker"
+description = "PMCET"
 license = "MIT"
 publish = false
 
 [[bin]]
-name = "EventTracker"
+name = "PMCET"
 path = "src/main.rs"
 
 [dependencies]

@@ -336,6 +336,12 @@ impl App {
                 let hl = this.wl.highlighted.as_deref() == Some(pr.id.as_str());
                 let mut pt = ui.painter().clone();
                 pt.multiply_opacity(alpha * if pr.pending { 0.7 } else { 1.0 });
+                // Sold rows tint green and returned rows red, so unmarked rows stand out plain.
+                let tint = status_tint(this.effective_status(pr));
+                let prev_tint = i.checked_sub(1).and_then(|j| view.get(j)).and_then(|q| status_tint(this.effective_status(q)));
+                if let Some(c) = tint {
+                    w::fill(&pt, paint_r.shrink2(vec2(0.0, 1.5)), 8.0, c);
+                }
                 if hl {
                     w::fill(&pt, paint_r, 8.0, k.state_selected);
                     w::ring(&pt, paint_r, 8.0, 1.0, k.state_selected_border);
@@ -345,7 +351,7 @@ impl App {
                 if flash > 0.0 {
                     w::fill(&pt, paint_r, 8.0, k.accent_a(0.14 * flash));
                 }
-                if i > 0 && !hovered && !hl {
+                if i > 0 && !hovered && !hl && tint.is_none() && prev_tint.is_none() {
                     pt.hline((rr.left() + 12.0)..=(rr.right() - 12.0), rtop + 0.5, Stroke::new(1.0, k.divider));
                 }
                 if resp.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
@@ -421,7 +427,9 @@ impl App {
                     Btn::new("Sold").sm().kind(if st == "sold" { Kind::Tint(k.success) } else { Kind::Ghost }),
                     Btn::new("Returned").sm().kind(if st == "returned" { Kind::Tint(k.danger) } else { Kind::Ghost }),
                 );
-                let (w1, w2) = (b1.measure(ui), b2.measure(ui));
+                // Both as wide as the wider one, for balance.
+                let w1 = b1.measure(ui).max(b2.measure(ui));
+                let w2 = w1;
                 let x0 = sc.center().x - (w1 + 4.0 + w2) / 2.0;
                 let r1 = b1.id(("wl-sold", &pr.id)).show_at(ui, Rect::from_min_size(pos2(x0, cy - 13.0), vec2(w1, 26.0)));
                 let r2 = b2.id(("wl-ret", &pr.id)).show_at(ui, Rect::from_min_size(pos2(x0 + w1 + 4.0, cy - 13.0), vec2(w2, 26.0)));
@@ -728,6 +736,17 @@ impl App {
         self.wl.saving = true;
         self.wl.last_write = Some(w.clone());
         self.pwrite(w, PThen::SaveProduct { edit });
+    }
+}
+
+/// The row tint for a status: green for sold, red for returned, none for unmarked.
+fn status_tint(status: &str) -> Option<egui::Color32> {
+    let k = t();
+    let a = if super::theme::dark() { 0.13 } else { 0.08 };
+    match status {
+        "sold" => Some(super::theme::fade(k.success, a)),
+        "returned" => Some(super::theme::fade(k.danger, a)),
+        _ => None,
     }
 }
 

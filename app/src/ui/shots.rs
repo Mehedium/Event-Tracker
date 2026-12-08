@@ -180,7 +180,7 @@ impl Runner {
                 }
             }
             "wait" => self.wait = v.parse().unwrap_or(self.wait),
-            "grid" | "group" | "types" | "inline" | "quick" | "pdialog" | "q" => super::prices::PricesUi::shot(app, ctx, k, v),
+            "grid" | "group" | "types" | "inline" | "quick" | "pdialog" | "q" | "conceal" => super::prices::PricesUi::shot(app, ctx, k, v),
             _ => {}
         }
     }

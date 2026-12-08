@@ -159,7 +159,7 @@ impl Fs {
         let http = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(25))
             .connect_timeout(Duration::from_secs(8))
-            .user_agent(concat!("EventTracker/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("PMCET/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_default();
         Fs { project: project.trim().to_string(), http }

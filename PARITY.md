@@ -10,14 +10,15 @@ file dialog), `[~]` = matched with a listed deviation (see the end).
 Sources: the v2.0.0 code, `.github/workflows/release.yml`, `scripts/release.ps1`, `README.md`, `HANDOVER.md`.
 
 Changed since, for the public repo: no update token (updates check GitHub anonymously, the
-token field is gone), new databases start with no shops, and the window title and top bar show
-the business name from Settings (blank: "Event Tracker") instead of "PM Computers".
+token field is gone), new databases start with no shops, and the top bar shows
+the business name from Settings (blank: "Event Tracker") instead of "PM Computers". The window
+title stays "PMCET" for every install.
 
 ---
 
 ## 1. Process, startup, window
 
-- [x] 1.1 Exe name `EventTracker.exe`; window title `PMCET`; Windows GUI subsystem in release (no console).
+- [x] 1.1 Exe name `PMCET.exe` (was `EventTracker.exe`; existing installs keep their name through updates); window title `PMCET`; Windows GUI subsystem in release (no console).
 - [~] 1.2 Startup order: wait for predecessor (`--after=<pid>`, ≤ 20 s) → resolve paths → delete `<stem>.old.exe` / `<stem>.new.exe` leftovers (background, retried 20× every 500 ms) → open DB → take update marker → single-instance check → window. → D1
 - [x] 1.3 DB open failure → native error message box "Couldn't open the database at <path>:\n\n<error>", title `PMCET`, then exit.
 - [c] 1.4 Startup failure of the UI → message box "PMCET couldn't start:\n\n<error>".
@@ -216,7 +217,7 @@ the business name from Settings (blank: "Event Tracker") instead of "PM Computer
 ## 19. Build and release
 
 - [x] 19.1 Single exe, no WebView2.
-- [x] 19.2 Workflow on `v*` tags + manual dispatch with tag; checks tag == Cargo version; builds with baked token + repo; packages `PMCET-Single-win64.exe`, `PMCET-Portable-win64.zip` (exe only, named `EventTracker.exe`), `SHA256SUMS.txt` (`<hash>  <name>`, LF); creates or updates the release.
+- [x] 19.2 Workflow on `v*` tags + manual dispatch with tag; checks tag == Cargo version; builds with baked token + repo; packages `PMCET-Single-win64.exe`, `PMCET-Portable-win64.zip` (exe only, named `PMCET.exe`), `SHA256SUMS.txt` (`<hash>  <name>`, LF); creates or updates the release.
 - [x] 19.3 `scripts/release.ps1 <version> [-Notes]`: validates version, clean tree, higher than current; bumps Cargo.toml + Cargo.lock; commit "Release v<ver>"; annotated tag; push.
 - [~] 19.4 Fix the failing v2.0.0 CI run. → D8
 

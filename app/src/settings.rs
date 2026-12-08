@@ -26,7 +26,7 @@ pub enum Theme {
 pub struct Settings {
     pub theme: Theme,
     pub check_at_startup: bool,
-    /// Shown in the window title and the top bar; blank shows only "Event Tracker".
+    /// Shown in the top bar above "Event Tracker"; blank shows only "Event Tracker".
     pub business_name: String,
     pub portal: PortalSettings,
     /// Price list shows the tile grid instead of the list.
@@ -44,13 +44,6 @@ impl Settings {
         Some(self.business_name.trim()).filter(|s| !s.is_empty())
     }
 
-    /// "<business> Event Tracker", or "Event Tracker".
-    pub fn window_title(&self) -> String {
-        match self.business() {
-            Some(b) => format!("{b} Event Tracker"),
-            None => "Event Tracker".into(),
-        }
-    }
 }
 
 /// The optional Firestore portal. Nothing project-specific is compiled in: every value is
@@ -220,9 +213,9 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"theme":"dark","checkAtStartup":false}"#).unwrap();
         assert_eq!(s.theme, Theme::Dark);
         assert!(!s.check_at_startup);
-        assert_eq!(s.window_title(), "Event Tracker");
+        assert_eq!(s.business(), None);
         let s: Settings = serde_json::from_str(r#"{"businessName":"  Acme "}"#).unwrap();
-        assert_eq!(s.window_title(), "Acme Event Tracker");
+        assert_eq!(s.business(), Some("Acme"));
         assert!(s.check_at_startup);
     }
 

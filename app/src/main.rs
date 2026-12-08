@@ -19,6 +19,9 @@ use std::sync::{Arc, OnceLock};
 
 use settings::{Settings, WindowState};
 
+/// The app's name outside the app (window and taskbar title), for every install.
+const APP_NAME: &str = "PMCET";
+
 /// Everything that reaches the UI thread from elsewhere.
 pub enum Msg {
     Db(worker::Msg),
@@ -70,10 +73,16 @@ fn main() {
     // A copy started by an update waits for the old one to exit first.
     updater::wait_for_predecessor();
 
-    // One window: a second launch brings the first one forward and leaves.
-    let Some(instance) = instance::claim() else {
-        instance::signal_existing();
-        return;
+    // One window: a second launch brings the first one forward and leaves. A screenshot run
+    // (development only, its own data folder, quits by itself) runs beside an open copy.
+    let instance = if std::env::var_os("PMCET_SHOTS").is_some() {
+        None
+    } else {
+        let Some(i) = instance::claim() else {
+            instance::signal_existing();
+            return;
+        };
+        Some(i)
     };
 
     let paths = paths::Paths::resolve();
@@ -89,7 +98,9 @@ fn main() {
     let settings = Settings::load();
     let window = WindowState::load();
     let (tx, rx) = crossbeam_channel::unbounded();
-    instance.listen(tx.clone());
+    if let Some(i) = instance {
+        i.listen(tx.clone());
+    }
 
     let boot = Rc::new(RefCell::new(Some(Boot { paths, db, just_updated, settings: settings.clone(), window, frozen: Default::default(), tx, rx })));
 
@@ -105,7 +116,7 @@ fn main() {
 
 fn run(renderer: eframe::Renderer, settings: &Settings, window: Option<WindowState>, boot: Rc<RefCell<Option<Boot>>>) -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title(settings.window_title())
+        .with_title(APP_NAME)
         .with_inner_size([1220.0, 780.0])
         .with_min_inner_size([940.0, 600.0])
         .with_drag_and_drop(false)

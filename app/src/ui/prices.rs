@@ -22,6 +22,8 @@ const HEAD_H: f32 = 32.0;
 /// Smallest tile side; tiles grow to fill the row.
 const TILE: f32 = 138.0;
 const GAP: f32 = 12.0;
+/// A price while prices are hidden.
+const HIDDEN: &str = "••••";
 const SORTS: [&str; 4] = ["Brand A–Z", "Price: low to high", "Price: high to low", "Recently updated"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -237,17 +239,20 @@ pub struct PricesUi {
     pub cat: CatalogUi,
     /// When the grid last changed level (tiles cascade in).
     grid_since: f64,
+    /// Prices are hidden on the page (the eye button); shown at every start.
+    pub conceal: bool,
 }
 
 impl PricesUi {
     /// Screenshot runs: set up a state (`grid=0|1`, `group=<name>`, `types`, `inline`,
-    /// `quick`, `pdialog=new|edit|catalog`, `q=<text>`).
+    /// `quick`, `pdialog=new|edit|catalog`, `q=<text>`, `conceal=0|1`).
     pub fn shot(app: &mut App, ctx: &Context, k: &str, v: &str) {
         let now = ctx.input(|i| i.time);
         match k {
             "grid" => app.settings.price_grid = v == "1",
             "group" => app.pl.brand = Some(v.to_string()),
             "types" => app.pl.grid_types = 1,
+            "conceal" => app.pl.conceal = v == "1",
             "q" => app.pl.q = v.replace('+', " "),
             "inline" => {
                 if let Some(p) = app.pl_view().first().map(|&i| app.pm.prices[i].clone()) {
@@ -258,7 +263,7 @@ impl PricesUi {
             "quick" => {
                 if let Some(p) = app.pl_view().first().map(|&i| app.pm.prices[i].clone()) {
                     let r = Rect::from_min_size(pos2(20.0, 160.0), vec2(150.0, 150.0));
-                    app.pl.quick = Some((p.id.clone(), p.price.to_string(), now, r, false));
+                    app.pl.quick = Some((p.id.clone(), app.pl_edit_text(&p), now, r, false));
                 }
             }
             "pdialog" => match v {
@@ -303,6 +308,24 @@ enum Act {
 impl App {
     fn pl_price(&self, p: &PriceItem) -> i64 {
         self.pl.overrides.get(&p.id).copied().unwrap_or(p.price)
+    }
+
+    /// What a price field starts with: the price, or nothing while prices are hidden.
+    fn pl_edit_text(&self, p: &PriceItem) -> String {
+        if self.pl.conceal {
+            String::new()
+        } else {
+            self.pl_price(p).to_string()
+        }
+    }
+
+    /// A typed price; blank while prices are hidden keeps the price as it is.
+    fn pl_typed(&self, p: &PriceItem, text: &str) -> Option<i64> {
+        if self.pl.conceal && text.trim().is_empty() {
+            Some(self.pl_price(p))
+        } else {
+            parse_price(text)
+        }
     }
 
     /// Indexes into `pm.prices` after search, filters and sort.
@@ -375,7 +398,15 @@ impl App {
                 self.pl.inline = None;
             }
         }
-        let mr = Rect::from_min_size(pos2(vr.left() - 6.0 - 30.0, cy - 15.0), vec2(30.0, 30.0));
+        let er = Rect::from_min_size(pos2(vr.left() - 6.0 - 30.0, cy - 15.0), vec2(30.0, 30.0));
+        let eye = TbBtn::new(if self.pl.conceal { Icon::EyeOff } else { Icon::Eye }).size(30.0, 30.0).icon_size(16.0).show_at(ui, er, Id::unique("pl-eye"));
+        w::tip(&eye, if self.pl.conceal { "Show prices" } else { "Hide prices" }, Some("Ctrl H"));
+        if eye.clicked() || (!self.any_dialog() && !self.any_confirm() && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::H))) {
+            self.pl.conceal = !self.pl.conceal;
+            self.pl.inline = None;
+            self.pl.quick = None;
+        }
+        let mr = Rect::from_min_size(pos2(er.left() - 6.0 - 30.0, cy - 15.0), vec2(30.0, 30.0));
         let mb = TbBtn::new(Icon::Tag).size(30.0, 30.0).icon_size(16.0).show_at(ui, mr, Id::unique("pl-manage"));
         w::tip(&mb, "Brands & types", None);
         if mb.clicked() {
@@ -490,7 +521,7 @@ impl App {
     }
 
     fn start_inline(&mut self, p: &PriceItem) {
-        self.pl.inline = Some((p.id.clone(), self.pl_price(p).to_string(), true, false));
+        self.pl.inline = Some((p.id.clone(), self.pl_edit_text(p), true, false));
     }
 
     // ── List ──
@@ -577,6 +608,7 @@ impl App {
         let since = self.page_since.max(self.pl.grid_since);
         let reduce = w::reduce_motion();
         let inline = self.pl.inline.clone();
+        let conceal = self.pl.conceal;
         let mut inline_text: Option<(String, bool)> = None;
         let this = &*self;
         egui::ScrollArea::vertical().id_salt("pl-scroll").auto_shrink([false, false]).show_viewport(&mut child, |ui, vp| {
@@ -695,7 +727,7 @@ impl App {
                         (false, false)
                     };
                     let (down, up) = if has { ui.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::ArrowDown), i.consume_key(Modifiers::NONE, Key::ArrowUp))) } else { (false, false) };
-                    let o = Input::new(iid, &mut text).invalid(bad).show_at(ui, ir);
+                    let o = Input::new(iid, &mut text).placeholder(if conceal { "New price" } else { "" }).invalid(bad).show_at(ui, ir);
                     let step = if tab || down {
                         Some(1)
                     } else if back || up {
@@ -710,7 +742,7 @@ impl App {
                     }
                     inline_text = Some((text, false));
                 } else {
-                    let g = w::text(ui, &money(price as f64), num(size::BASE, 600), k.text_primary);
+                    let g = if conceal { w::text(ui, HIDDEN, num(size::BASE, 600), k.text_tertiary) } else { w::text(ui, &money(price as f64), num(size::BASE, 600), k.text_primary) };
                     let gr = Rect::from_min_size(pos2(pc.right() - 12.0 - g.size().x, cy - g.size().y / 2.0), g.size()).expand2(vec2(8.0, 5.0));
                     let presp = ui.interact(gr, Id::unique(("pl-price", &it.id)), Sense::click());
                     let ph = w::anim(ui, presp.id.with("h"), presp.hovered(), w::T_FAST);
@@ -718,7 +750,7 @@ impl App {
                         w::fill(&pt, gr, 6.0, theme::fade(k.state_hover, ph * 1.6));
                         w::ring(&pt, gr, 6.0, 1.0, theme::fade(k.input_border, ph));
                     }
-                    w::put_left(&pt, &g, pc.right() - 12.0 - g.size().x, cy, k.text_primary);
+                    w::put_left(&pt, &g, pc.right() - 12.0 - g.size().x, cy, if conceal { k.text_tertiary } else { k.text_primary });
                     w::tip(&presp, "Change price", Some("Enter"));
                     if presp.clicked() {
                         acts.push(Act::Inline(it.clone()));
@@ -775,7 +807,7 @@ impl App {
                     self.ask(ctx, format!("Delete {label}?"), "Delete", true, super::ConfirmRun::DeletePrice { id: p.id.clone(), label });
                 }
                 Act::Commit(p, text, step) => {
-                    let Some(v) = parse_price(&text) else {
+                    let Some(v) = self.pl_typed(&p, &text) else {
                         if let Some(e) = self.pl.inline.as_mut() {
                             e.3 = true;
                             e.2 = true;
@@ -806,7 +838,7 @@ impl App {
                     self.pl.grid_since = now;
                 }
                 Act::Quick(p, anchor) => {
-                    self.pl.quick = Some((p.id.clone(), self.pl_price(&p).to_string(), now, anchor, false));
+                    self.pl.quick = Some((p.id.clone(), self.pl_edit_text(&p), now, anchor, false));
                 }
             }
         }
@@ -966,7 +998,7 @@ impl App {
                         let sg = w::trunc(ui, sub, font(size::XS, 400), k.text_tertiary, inner.width());
                         pt.galley(pos2(inner.left(), inner.top() + g.size().y + 3.0), sg, k.text_tertiary);
                         let price = self.pl_price(it);
-                        let pg = w::text(ui, &money(price as f64), num(size::LG, 600), k.text_primary);
+                        let pg = if self.pl.conceal { w::text(ui, HIDDEN, num(size::LG, 600), k.text_tertiary) } else { w::text(ui, &money(price as f64), num(size::LG, 600), k.text_primary) };
                         pt.galley(pos2(inner.left(), inner.bottom() - pg.size().y), pg, k.text_primary);
                         if it.pending {
                             w::icon(&pt, pos2(inner.right() - 7.0, inner.bottom() - 9.0), 13.0, Icon::Clock, k.text_tertiary);
@@ -993,6 +1025,7 @@ impl App {
         };
         let k = t();
         let first = ctx.input(|i| i.time) - at < 0.05;
+        let conceal = self.pl.conceal;
         let (mut save, mut edit, mut del) = (false, false, false);
         let pop = overlay::popover(ctx, Id::unique("pop-pl-quick"), anchor, 260.0, at, |ui| {
             let width = 250.0;
@@ -1005,7 +1038,7 @@ impl App {
                 ui.memory_mut(|m| m.request_focus(iid));
                 w::set_cursor(ui, iid, text.chars().count(), true);
             }
-            let o = Input::new(iid, &mut text).invalid(bad).show_at(ui, Rect::from_min_size(pos2(r.left() + 4.0, r.top() + 4.0), vec2(width - 8.0, 30.0)));
+            let o = Input::new(iid, &mut text).placeholder(if conceal { "New price" } else { "" }).invalid(bad).show_at(ui, Rect::from_min_size(pos2(r.left() + 4.0, r.top() + 4.0), vec2(width - 8.0, 30.0)));
             save |= o.enter;
             let (r, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
             let sb = Btn::new("Save").sm().kind(Kind::Primary);
@@ -1023,7 +1056,7 @@ impl App {
             q.1 = text.clone();
         }
         if save {
-            match parse_price(&text) {
+            match self.pl_typed(&it, &text) {
                 Some(v) => {
                     let prev = self.pl_price(&it);
                     if v != prev {

@@ -13,9 +13,9 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico")
             .set("ProductName", "PMCET")
-            .set("FileDescription", "Event Tracker")
+            .set("FileDescription", "PMCET")
             .set("LegalCopyright", "MIT License")
-            .set("OriginalFilename", "EventTracker.exe")
+            .set("OriginalFilename", "PMCET.exe")
             .set_manifest_file("assets/app.manifest");
         if let Err(e) = res.compile() {
             println!("cargo:warning=couldn't embed the Windows resources: {e}");
