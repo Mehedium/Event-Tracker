@@ -572,7 +572,7 @@ impl App {
         let ed = &mut self.wl.ed;
         let out = overlay::modal(
             ctx,
-            ModalSpec { id: Id::unique("dlg-product"), width: 480.0, phase, confirm: false, body_height: None, title: &title },
+            ModalSpec { id: Id::unique("dlg-product"), width: 480.0, phase, confirm: false, body_height: None, icon: None, title: &title },
             None,
             |ui| {
                 let width = ui.available_width();

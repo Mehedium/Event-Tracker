@@ -156,7 +156,7 @@ impl App {
         let narrow = ctx.content_rect().width() < 760.0;
         let out = overlay::modal(
             ctx,
-            ModalSpec { id: Id::unique("dlg-data"), width: 520.0, phase, confirm: false, body_height: None, title: "Backup & export" },
+            ModalSpec { id: Id::unique("dlg-data"), width: 520.0, phase, confirm: false, body_height: None, icon: None, title: "Backup & export" },
             None,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;

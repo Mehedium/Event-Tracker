@@ -571,8 +571,6 @@ pub struct TextArea<'a> {
 }
 
 pub const LINE: f32 = 19.5; // 13 px × line-height 1.5
-/// Body text: 13 px × line-height 1.35 (--leading-snug).
-pub const SNUG: f32 = 13.0 * 1.35;
 
 impl<'a> TextArea<'a> {
     pub fn height(rows: usize) -> f32 {
@@ -763,7 +761,9 @@ pub fn segmented(ui: &mut Ui, id: Id, items: &[(&str, usize)], selected: &mut us
 
 /// The same segmented look, absolutely placed, labels only (the page switch).
 /// Returns the clicked index and the control's rect.
-pub fn tabs_at(ui: &mut Ui, id: Id, x: f32, cy: f32, items: &[&str], selected: usize) -> (Option<usize>, Rect) {
+/// A segmented control whose selected pill slides between items. `keys`: a shortcut shown in
+/// each item's tooltip (empty for none).
+pub fn tabs_tips(ui: &mut Ui, id: Id, x: f32, cy: f32, items: &[&str], selected: usize, keys: &[&'static str]) -> (Option<usize>, Rect) {
     let k = t();
     let lf = font(size::SM, 500);
     let gs: Vec<Arc<Galley>> = items.iter().map(|l| text(ui, l, lf.clone(), k.text_primary)).collect();
@@ -774,34 +774,55 @@ pub fn tabs_at(ui: &mut Ui, id: Id, x: f32, cy: f32, items: &[&str], selected: u
     fill(&p, rect, 8.0, k.control_bg);
     ring(&p, rect, 8.0, 1.0, k.control_border);
     let mut clicked = None;
+    // Item rects, then the sliding pill under the labels.
+    let mut rects = Vec::with_capacity(items.len());
     let mut cx = rect.left() + 2.0;
-    for (i, (g, w)) in gs.iter().zip(&widths).enumerate() {
-        let r = Rect::from_min_size(pos2(cx, rect.top() + 2.0), vec2(*w, 26.0));
-        let ir = ui.interact(r, id.with(i), Sense::click());
+    for w in &widths {
+        rects.push(Rect::from_min_size(pos2(cx, rect.top() + 2.0), vec2(*w, 26.0)));
+        cx += w + 2.0;
+    }
+    if let Some(target) = rects.get(selected).copied() {
+        let now = ui.input(|i| i.time);
+        let key = id.with("slide");
+        // (from left, from width, to left, to width, start time), relative to the control.
+        let (fl, fw, tl, tw, t0) = ui.data(|d| d.get_temp::<(f32, f32, f32, f32, f64)>(key)).unwrap_or((target.left() - x, target.width(), target.left() - x, target.width(), 0.0));
+        let dur = if reduce_motion() { 0.0 } else { 0.22 };
+        let p0 = if dur <= 0.0 { 1.0 } else { ((now - t0) / dur).clamp(0.0, 1.0) as f32 };
+        let e = ease_out(p0);
+        let (cl, cw) = (fl + (tl - fl) * e, fw + (tw - fw) * e);
+        let (nl, nw) = (target.left() - x, target.width());
+        if (nl - tl).abs() > 0.5 || (nw - tw).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(key, (cl, cw, nl, nw, now)));
+            ui.ctx().request_repaint();
+        } else if p0 < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        let r = Rect::from_min_size(pos2(x + cl, target.top()), vec2(cw, 26.0));
+        if dark() {
+            paint::shadow(&p, r, 6.0, 1.0, 2.0, 0.0, rgba(0, 0, 0, 0.25));
+            fill(&p, r, 6.0, k.surface_overlay);
+            ring(&p, r, 6.0, 1.0, k.border_subtle);
+            top_line(&p, r, 6.0, rgba(255, 255, 255, 0.06));
+        } else {
+            paint::shadow(&p, r, 6.0, 1.0, 2.0, 0.0, rgba(16, 20, 40, 0.12));
+            fill(&p, r, 6.0, Color32::WHITE);
+            halo(&p, r, 6.0, 1.0, rgba(16, 20, 40, 0.05));
+        }
+    }
+    for (i, (g, r)) in gs.iter().zip(&rects).enumerate() {
+        let ir = ui.interact(*r, id.with(i), Sense::click());
         ir.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected == i, items[i]));
+        if let Some(&key) = keys.get(i).filter(|k| !k.is_empty()) {
+            tip(&ir, items[i], Some(key));
+        }
         if ir.clicked() {
             clicked = Some(i);
         }
         let h = anim(ui, ir.id.with("h"), ir.hovered(), T_FAST);
         let s = anim(ui, ir.id.with("s"), selected == i, T_BASE);
-        if s > 0.0 {
-            let mut p2 = p.clone();
-            p2.multiply_opacity(s);
-            if dark() {
-                paint::shadow(&p2, r, 6.0, 1.0, 2.0, 0.0, rgba(0, 0, 0, 0.25));
-                fill(&p2, r, 6.0, k.surface_overlay);
-                ring(&p2, r, 6.0, 1.0, k.border_subtle);
-                top_line(&p2, r, 6.0, rgba(255, 255, 255, 0.06));
-            } else {
-                paint::shadow(&p2, r, 6.0, 1.0, 2.0, 0.0, rgba(16, 20, 40, 0.12));
-                fill(&p2, r, 6.0, Color32::WHITE);
-                halo(&p2, r, 6.0, 1.0, rgba(16, 20, 40, 0.05));
-            }
-        }
         let c = theme::lerp(k.text_secondary, k.text_primary, h.max(s));
         put_center(&p, g, r.center(), c);
-        focus_ring(&p, &ir, r, 6.0);
-        cx += w + 2.0;
+        focus_ring(&p, &ir, *r, 6.0);
     }
     (clicked, rect)
 }

@@ -1,4 +1,4 @@
-//! New entry, Entry (one incident's timeline), Shops and History dialogs.
+//! New entry, Entry (one incident's timeline), Shop manager and Activity history dialogs.
 
 use egui::{pos2, vec2, Align, Context, Id, Layout, Rect, Sense, Ui};
 
@@ -63,7 +63,7 @@ pub struct HistoryUi {
     pub focus_search: bool,
 }
 
-const TABS: [(&str, &str); 5] = [("all", "All"), ("resolved", "Resolved"), ("reopened", "Reopened"), ("updated", "Updated"), ("deleted", "Deleted")];
+const TABS: [(&str, &str); 5] = [("all", "All"), ("resolved", "Resolved"), ("deleted", "Deleted"), ("reopened", "Reopened"), ("updated", "Updated")];
 
 /// `.field__label`
 pub(super) fn field_label(ui: &mut Ui, s: &str) {
@@ -150,7 +150,7 @@ impl App {
         let st = &mut self.new_entry;
         let out = overlay::modal(
             ctx,
-            ModalSpec { id: Id::unique("dlg-new"), width: 500.0, phase, confirm: false, body_height: None, title: "New entry" },
+            ModalSpec { id: Id::unique("dlg-new"), width: 500.0, phase, confirm: false, body_height: None, icon: None, title: "New entry" },
             None,
             |ui| {
                 let width = ui.available_width();
@@ -261,7 +261,7 @@ impl App {
         let screen_h = ctx.content_rect().height();
         let out = overlay::modal(
             ctx,
-            ModalSpec { id: Id::unique("dlg-entry"), width: 620.0, phase, confirm: false, body_height: None, title: &label },
+            ModalSpec { id: Id::unique("dlg-entry"), width: 620.0, phase, confirm: false, body_height: None, icon: None, title: &label },
             Some(&mut title_extra),
             |ui| {
                 let width = ui.available_width();
@@ -439,20 +439,28 @@ impl App {
         let st = &mut self.shops_ui;
         let screen_h = ctx.content_rect().height();
         let colors_for = st.colors.map(|c| c.0);
+        let done = std::cell::Cell::new(false);
+        let mut footer = |ui: &mut Ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if Btn::new("Done").show(ui).clicked() {
+                    done.set(true);
+                }
+            });
+        };
         let out = overlay::modal(
             ctx,
-            ModalSpec { id: Id::unique("dlg-shops"), width: 500.0, phase, confirm: false, body_height: None, title: "Shops" },
+            ModalSpec { id: Id::unique("dlg-shops"), width: 640.0, phase, confirm: false, body_height: None, icon: Some(Icon::Store), title: "Shop manager" },
             None,
             |ui| {
                 let width = ui.available_width();
-                // Add a shop.
+                // Add a shop: name box and the button on one row.
                 ui.spacing_mut().item_spacing.y = 6.0;
-                let (r, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
-                let add_btn = Btn::new("Add").kind(Kind::Primary).enabled(!st.name.trim().is_empty());
+                let (r, _) = ui.allocate_exact_size(vec2(width, 34.0), Sense::hover());
+                let add_btn = Btn::new("Add shop").icon(Icon::Plus, 15.0).kind(Kind::Primary).enabled(!st.name.trim().is_empty());
                 let bw = add_btn.measure(ui);
                 let id = Id::unique("shop-new");
                 w::take_focus(ui, &mut st.focus_name, id);
-                let o = Input::new(id, &mut st.name).placeholder("New shop name").invalid(st.error.is_some()).show_at(ui, Rect::from_min_max(r.min, pos2(r.right() - bw - 8.0, r.bottom())));
+                let o = Input::new(id, &mut st.name).placeholder("Enter shop name…").invalid(st.error.is_some()).show_at(ui, Rect::from_min_max(r.min, pos2(r.right() - bw - 8.0, r.bottom())));
                 if o.changed {
                     st.error = None;
                 }
@@ -462,80 +470,102 @@ impl App {
                 if let Some(e) = &st.error {
                     field_error(ui, e);
                 }
-                ui.add_space(6.0);
-                // Rows.
-                let max_h = (screen_h * 0.56).min(480.0);
+                ui.add_space(8.0);
+
+                // The table: name, badge preview with its colour dot, actions.
+                let name_x = 12.0;
+                let badge_x = (width * 0.42).round();
+                let badge_w = 150.0_f32.min(width * 0.3);
+                let (hr, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+                let hf = font(size::XS, 600);
+                for (label, x, right) in [("Shop name", name_x, false), ("Badge preview", badge_x, false), ("Actions", width - 12.0, true)] {
+                    let g = w::text(ui, label, hf.clone(), k.text_tertiary);
+                    let gx = if right { hr.left() + x - g.size().x } else { hr.left() + x };
+                    w::put_left(ui.painter(), &g, gx, hr.center().y, k.text_tertiary);
+                }
+                w::divider(ui.painter(), hr.left(), hr.right(), hr.bottom() - 1.0);
+                let max_h = (screen_h * 0.52).min(460.0);
                 egui::ScrollArea::vertical().id_salt("shop-rows").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = vec2(0.0, 1.0);
-                    for s in &shops {
-                        let (rr, resp) = ui.allocate_exact_size(vec2(width, 40.0), Sense::click());
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    for (i, s) in shops.iter().enumerate() {
+                        let (rr, resp) = ui.allocate_exact_size(vec2(width, 50.0), Sense::hover());
                         if !ui.is_rect_visible(rr) {
                             continue;
                         }
                         let hovered = resp.contains_pointer();
                         if hovered {
                             w::fill(ui.painter(), rr, 8.0, k.state_hover);
+                        } else if i > 0 {
+                            w::divider(ui.painter(), rr.left() + 8.0, rr.right() - 8.0, rr.top() - 0.5);
                         }
                         let cy = rr.center().y;
-                        // Swatch.
-                        let sw = Rect::from_center_size(pos2(rr.left() + 8.0 + 9.0, cy), vec2(18.0, 18.0));
+                        // Actions: Edit, then delete.
+                        let del = Btn::new("").icon(Icon::Trash, 15.0).kind(Kind::Danger).sm();
+                        let dw = 32.0;
+                        let dr = Rect::from_min_size(pos2(rr.right() - 12.0 - dw, cy - 13.0), vec2(dw, 26.0));
+                        let db = del.width(dw).id(("shdel", s.id)).show_at(ui, dr);
+                        w::tip(&db, "Delete", None);
+                        let renaming = st.renaming.as_ref().is_some_and(|r| r.0 == s.id);
+                        let edit = Btn::new(if renaming { "Save" } else { "Edit" }).icon(if renaming { Icon::Check } else { Icon::Pencil }, 14.0).sm();
+                        let ew = edit.measure(ui).max(68.0);
+                        let er = Rect::from_min_size(pos2(dr.left() - 6.0 - ew, cy - 13.0), vec2(ew, 26.0));
+                        let eb = edit.width(ew).id(("shren", s.id)).show_at(ui, er);
+                        // Badge preview and the colour dot (opens the palette).
+                        let pr = Rect::from_min_size(pos2(rr.left() + badge_x, cy - 11.0), vec2(badge_w, 22.0));
+                        let shown_name = st.renaming.as_ref().filter(|r| r.0 == s.id).map(|r| r.1.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| s.name.clone());
+                        w::shop_pill_at(ui, ui.painter(), pr, &shown_name, w::shop_color(&s.color));
+                        let sw = Rect::from_center_size(pos2(pr.right() + 12.0 + 10.0, cy), vec2(20.0, 20.0));
                         let sresp = ui.interact(sw, Id::unique(("swatch", s.id)), Sense::click());
                         let sh = w::anim(ui, Id::unique(("swh", s.id)), sresp.hovered() || colors_for == Some(s.id), w::T_FAST);
                         let p = ui.painter();
                         if sh > 0.0 {
-                            p.circle_filled(sw.center(), 9.0 + 3.0, fade(k.state_pressed, sh));
+                            p.circle_filled(sw.center(), 10.0 + 3.0, fade(k.state_pressed, sh));
                         }
-                        p.circle_filled(sw.center(), 9.0, w::shop_color(&s.color));
-                        p.circle_stroke(sw.center(), 8.5, egui::Stroke::new(1.0, theme::rgba(0, 0, 0, 0.12)));
+                        p.circle_filled(sw.center(), 10.0, w::shop_color(&s.color));
+                        p.circle_stroke(sw.center(), 9.5, egui::Stroke::new(1.0, theme::rgba(0, 0, 0, 0.12)));
                         w::tip(&sresp, "Color", None);
                         if sresp.clicked() {
                             acts.push(ShopAct::Colors(s.id, sw));
                         }
-                        // Tools (on hover), count, name.
-                        let op = w::anim(ui, Id::unique(("shtools", s.id)), hovered, w::T_FAST);
-                        let dr = Rect::from_min_size(pos2(rr.right() - 4.0 - 28.0, cy - 14.0), vec2(28.0, 28.0));
-                        let er = dr.translate(vec2(-30.0, 0.0));
-                        let renaming = st.renaming.as_ref().is_some_and(|r| r.0 == s.id);
-                        let eb = TbBtn::new(Icon::Pencil).size(28.0, 28.0).radius(7.0).icon_size(15.0).show_faded(ui, er, Id::unique(("shren", s.id)), op);
-                        w::tip(&eb, "Rename", None);
-                        let db = TbBtn::new(Icon::Trash).size(28.0, 28.0).radius(7.0).icon_size(15.0).danger().show_faded(ui, dr, Id::unique(("shdel", s.id)), op);
-                        w::tip(&db, "Delete", None);
-                        let count = format::plural(s.total_events as usize, "entry", "entries");
-                        let cg = w::text(ui, &count, num(size::XS, 400), k.text_tertiary);
-                        let cx = er.left() - 10.0 - cg.size().x;
-                        w::put_left(ui.painter(), &cg, cx, cy, k.text_tertiary);
-                        let name_r = Rect::from_min_max(pos2(sw.right() + 10.0, cy - 15.0), pos2(cx - 10.0, cy + 15.0));
+                        // Name over its entry count, or the rename box.
+                        let name_r = Rect::from_min_max(pos2(rr.left() + name_x, cy - 15.0), pos2(rr.left() + badge_x - 16.0, cy + 15.0));
                         if renaming {
                             let rid = Id::unique(("rename", s.id));
                             let focus = w::take_focus(ui, &mut st.focus_rename, rid);
-                            let draft = &mut st.renaming.as_mut().map(|r| &mut r.1);
-                            if let Some(d) = draft {
+                            if let Some(d) = st.renaming.as_mut().map(|r| &mut r.1) {
                                 if focus {
                                     w::set_cursor(ui, rid, d.chars().count(), true);
                                 }
                                 let o = Input::new(rid, d).show_at(ui, name_r);
-                                if o.enter || o.resp.lost_focus() {
+                                if o.enter || (o.resp.lost_focus() && !eb.is_pointer_button_down_on()) {
                                     acts.push(ShopAct::Rename(s.id, s.name.clone(), s.color.clone()));
                                 }
                             }
                         } else {
-                            let g = w::trunc(ui, &s.name, font(size::BASE, 500), k.text_primary, name_r.width());
-                            w::put_left(ui.painter(), &g, name_r.left(), cy, k.text_primary);
-                            let nr = ui.interact(Rect::from_min_size(name_r.min, vec2(g.size().x, name_r.height())), Id::unique(("shname", s.id)), Sense::click());
+                            let g = w::trunc(ui, &s.name, font(size::BASE, 600), k.text_primary, name_r.width());
+                            let cg = w::text(ui, &format::plural(s.total_events as usize, "entry", "entries"), num(size::XS, 400), k.text_tertiary);
+                            let top = cy - (g.size().y + cg.size().y) / 2.0;
+                            ui.painter().galley(pos2(name_r.left(), top.round()), g.clone(), k.text_primary);
+                            ui.painter().galley(pos2(name_r.left(), (top + g.size().y).round()), cg, k.text_tertiary);
+                            let nr = ui.interact(Rect::from_min_size(pos2(name_r.left(), top), vec2(g.size().x, g.size().y)), Id::unique(("shname", s.id)), Sense::click());
                             if nr.double_clicked() {
                                 acts.push(ShopAct::StartRename(s.id, s.name.clone()));
                             }
                         }
-                        if eb.clicked() && op > 0.01 {
-                            acts.push(ShopAct::StartRename(s.id, s.name.clone()));
+                        if eb.clicked() {
+                            if renaming {
+                                acts.push(ShopAct::Rename(s.id, s.name.clone(), s.color.clone()));
+                            } else {
+                                acts.push(ShopAct::StartRename(s.id, s.name.clone()));
+                            }
                         }
-                        if db.clicked() && op > 0.01 {
+                        if db.clicked() {
                             acts.push(ShopAct::Delete(s.id, s.name.clone(), s.total_events));
                         }
                     }
                 });
             },
-            None,
+            Some(&mut footer),
         );
 
         // Palette popover.
@@ -626,7 +656,7 @@ impl App {
                 }
             }
         }
-        out.close
+        out.close || done.get()
     }
 
     // ── History ────────────────────────────────────────────────────────────
@@ -634,12 +664,19 @@ impl App {
     fn history_dialog(&mut self, ctx: &Context, phase: Phase) -> bool {
         let k = t();
         let screen = ctx.content_rect();
-        let body_h = (screen.height() * 0.7).min(640.0) - 24.0;
-        let narrow = screen.width() < 760.0;
+        let body_h = (screen.height() * 0.72).min(660.0) - 24.0;
         let st = &mut self.history;
+        let close = std::cell::Cell::new(false);
+        let mut footer = |ui: &mut Ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if Btn::new("Close").show(ui).clicked() {
+                    close.set(true);
+                }
+            });
+        };
         let out = overlay::modal(
             ctx,
-            ModalSpec { id: Id::unique("dlg-history"), width: 700.0, phase, confirm: false, body_height: Some(body_h), title: "History" },
+            ModalSpec { id: Id::unique("dlg-history"), width: 1000.0, phase, confirm: false, body_height: Some(body_h), icon: Some(Icon::History), title: "Activity history" },
             None,
             |ui| {
                 let width = ui.available_width();
@@ -650,7 +687,7 @@ impl App {
                         counts[i] += 1;
                     }
                 }
-                // Tabs + search on one row (search wraps below when there's no room).
+                // Tabs with counts, and the search box on the right (below when there's no room).
                 let items: Vec<(&str, usize)> = TABS.iter().zip(counts).map(|(t, c)| (t.1, c)).collect();
                 let top = ui.cursor().top();
                 let seg = ui.scope(|ui| {
@@ -660,86 +697,120 @@ impl App {
                 let seg_w = seg.inner.rect.width();
                 let sid = Id::unique("hist-search");
                 w::take_focus(ui, &mut st.focus_search, sid);
-                let room = width - seg_w - 8.0;
-                let sr = if room >= 160.0 && !narrow {
-                    Rect::from_min_size(pos2(ui.max_rect().left() + seg_w + 8.0, top), vec2(room, 30.0))
+                let room = width - seg_w - 12.0;
+                let sr = if room >= 200.0 {
+                    Rect::from_min_size(pos2(ui.max_rect().left() + width - room.min(360.0), top), vec2(room.min(360.0), 30.0))
                 } else {
                     let (r, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
                     r
                 };
-                Input::new(sid, &mut st.q).placeholder("Search").icon(Icon::Search).show_at(ui, sr);
+                Input::new(sid, &mut st.q).placeholder("Search notes, shop or status").icon(Icon::Search).show_at(ui, sr);
 
                 let needle = st.q.trim().to_lowercase();
                 let tab = TABS[st.tab].0;
-                let shown: Vec<&HistoryRow> = recs.iter().filter(|r| (tab == "all" || r.rec.action_type == tab) && (needle.is_empty() || r.haystack.contains(&needle))).collect();
+                let shown: Vec<&HistoryRow> = recs
+                    .iter()
+                    .filter(|r| (tab == "all" || r.rec.action_type == tab) && (needle.is_empty() || r.haystack.contains(&needle) || r.rec.action_type.contains(&needle)))
+                    .collect();
+
+                // Columns. Action only on "All" (a tab already says it); Context when there's room.
+                let show_action = st.tab == 0;
+                let show_ctx = width >= 720.0;
+                let action_w = if show_action { 120.0 } else { 0.0 };
+                let shop_w = 150.0;
+                let when_w = 104.0;
+                let rest = width - action_w - shop_w - when_w;
+                let ctx_w = if show_ctx { (rest * 0.36).min(280.0) } else { 0.0 };
+                let notes_w = rest - ctx_w;
+                let xs = [0.0, action_w, action_w + shop_w, action_w + shop_w + when_w, action_w + shop_w + when_w + notes_w];
+                let (hr, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+                let hf = font(size::XS, 600);
+                let heads = [("Action", show_action), ("Shop", true), ("When", true), ("Notes", true), ("Context", show_ctx)];
+                for (i, (label, on)) in heads.iter().enumerate() {
+                    if !on {
+                        continue;
+                    }
+                    let g = w::text(ui, label, hf.clone(), k.text_tertiary);
+                    let x = hr.left() + xs[i] + if i == 1 { (shop_w - g.size().x) / 2.0 } else { 10.0 };
+                    w::put_left(ui.painter(), &g, x, hr.center().y + 4.0, k.text_tertiary);
+                }
+                w::divider(ui.painter(), hr.left(), hr.right(), hr.bottom() - 1.0);
+
                 if st.records.is_some() && shown.is_empty() {
-                    let g = w::text(ui, if needle.is_empty() { "Nothing here yet" } else { "Nothing matches" }, font(size::MD, 600), k.text_primary);
-                    let (r, _) = ui.allocate_exact_size(vec2(width, 48.0 + g.size().y + 48.0), Sense::hover());
-                    w::put_center(ui.painter(), &g, r.center(), k.text_primary);
+                    let g = w::text(ui, if needle.is_empty() { "Nothing here yet" } else { "Nothing matches" }, font(size::BASE, 400), k.text_tertiary);
+                    let (r, _) = ui.allocate_exact_size(vec2(width, 120.0), Sense::hover());
+                    w::put_center(ui.painter(), &g, r.center(), k.text_tertiary);
                     return;
                 }
                 egui::ScrollArea::vertical().id_salt("hist-list").auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     let left = ui.max_rect().left();
                     for (i, r) in shown.iter().enumerate() {
-                        let main_x = if narrow { left + 8.0 } else { left + 8.0 + 128.0 + 12.0 };
-                        let main_w = left + width - 8.0 - main_x;
-                        let text_g = w::wrapped(ui, &r.text, font(size::BASE, 400), k.text_secondary, main_w - if r.more > 0 { 30.0 } else { 0.0 }, 2, Some(w::SNUG));
-                        let line_h = 22.0;
-                        let time_h = if narrow { 15.0 + 2.0 } else { 0.0 };
-                        let h = 8.0 + time_h + line_h + 4.0 + text_g.size().y + 8.0;
-                        let (rr, resp) = ui.allocate_exact_size(vec2(width, h.ceil()), Sense::hover());
+                        let (rr, resp) = ui.allocate_exact_size(vec2(width, 54.0), Sense::hover());
                         if !ui.is_rect_visible(rr) {
                             continue;
                         }
                         let p = ui.painter();
                         if resp.contains_pointer() {
                             w::fill(p, rr, 8.0, k.state_hover);
+                        } else if i > 0 {
+                            w::divider(p, rr.left() + 8.0, rr.right() - 8.0, rr.top() - 0.5);
                         }
-                        if i > 0 {
-                            p.hline(rr.left()..=rr.right(), rr.top() - 0.5, egui::Stroke::new(1.0, k.divider));
-                        }
-                        let tg = w::text(ui, &r.when, num(size::XS, 400), k.text_tertiary);
-                        p.galley(pos2(rr.left() + 8.0, rr.top() + 8.0 + 3.0), tg, k.text_tertiary);
-                        let ly = rr.top() + 8.0 + time_h + line_h / 2.0;
-                        let mut x = main_x;
-                        if st.tab == 0 {
-                            let (label, c) = match r.rec.action_type.as_str() {
-                                "resolved" => ("Resolved", k.success),
-                                "reopened" => ("Reopened", k.warning),
-                                "updated" => ("Updated", k.accent),
-                                "deleted" => ("Deleted", k.danger),
-                                _ => ("", k.neutral),
+                        let cy = rr.center().y;
+                        // Action.
+                        if show_action {
+                            let (label, icon, c) = match r.rec.action_type.as_str() {
+                                "resolved" => ("Resolved", Icon::Check, k.success),
+                                "reopened" => ("Reopened", Icon::Undo, k.warning),
+                                "updated" => ("Updated", Icon::Pencil, k.accent),
+                                "deleted" => ("Deleted", Icon::X, k.danger),
+                                _ => ("", Icon::History, k.neutral),
                             };
                             let label = if label.is_empty() { capitalize(&r.rec.action_type) } else { label.to_owned() };
-                            let g = w::text(ui, &label, font(size::XS, 500), c);
-                            let br = Rect::from_min_size(pos2(x, ly - 9.0), vec2((g.size().x + 12.0).ceil(), 18.0));
-                            w::fill(p, br, 4.0, theme::with_alpha(c, if dark() { 0.13 } else { 0.10 }));
-                            w::put_center(p, &g, br.center(), c);
-                            x = br.right() + 8.0;
+                            let g = w::text(ui, &label, font(size::SM, 500), c);
+                            let br = Rect::from_min_size(pos2(left + 10.0, cy - 12.0), vec2((8.0 + 13.0 + 6.0 + g.size().x + 10.0).ceil(), 24.0));
+                            w::fill(p, br, 12.0, theme::with_alpha(c, if dark() { 0.14 } else { 0.10 }));
+                            w::icon(p, pos2(br.left() + 8.0 + 6.5, cy), 13.0, icon, c);
+                            w::put_left(p, &g, br.left() + 8.0 + 13.0 + 6.0, cy, c);
                         }
-                        let pr = Rect::from_min_size(pos2(x, ly - 11.0), vec2(128.0, 22.0));
+                        // Shop badge, one width for all.
+                        let pr = Rect::from_center_size(pos2(left + xs[1] + shop_w / 2.0, cy), vec2(shop_w - 20.0, 22.0));
                         w::shop_pill_at(ui, p, pr, &r.rec.shop_name, w::shop_color(&r.rec.shop_color));
-                        x = pr.right() + 8.0;
-                        if let Some(d) = &r.detail {
-                            let g = w::trunc(ui, d, font(size::XS, 400), k.text_tertiary, (left + width - 8.0 - x).max(10.0));
-                            w::put_left(p, &g, x, ly, k.text_tertiary);
+                        // When: time over the day.
+                        let (day, time) = r.when.rsplit_once(", ").unwrap_or(("", r.when.as_str()));
+                        let tg = w::text(ui, time, num(size::BASE, 500), k.text_primary);
+                        let dg = w::text(ui, day, num(size::XS, 400), k.text_tertiary);
+                        let wx = left + xs[2] + 10.0;
+                        let ttop = cy - (tg.size().y + dg.size().y) / 2.0;
+                        p.galley(pos2(wx, ttop.round()), tg.clone(), k.text_primary);
+                        p.galley(pos2(wx, (ttop + tg.size().y).round()), dg, k.text_tertiary);
+                        // Notes (+ how many more updates it had).
+                        let nx = left + xs[3] + 10.0;
+                        let more = (r.more > 0).then(|| w::text(ui, &format!("+{}", r.more), num(size::XS, 400), k.text_tertiary));
+                        let more_w = more.as_ref().map_or(0.0, |g| g.size().x + 8.0);
+                        let ng = w::trunc(ui, &format::one_line(&r.text), font(size::BASE, 400), k.text_primary, (notes_w - 20.0 - more_w).max(10.0));
+                        let cut = ng.elided;
+                        w::put_left(p, &ng, nx, cy, k.text_primary);
+                        if let Some(mg) = more {
+                            w::put_left(p, &mg, nx + ng.size().x + 8.0, cy, k.text_tertiary);
                         }
-                        let ty = rr.top() + 8.0 + time_h + line_h + 4.0;
-                        let tw = text_g.size().x;
-                        p.galley(pos2(main_x, ty), text_g.clone(), k.text_secondary);
-                        if r.more > 0 {
-                            let mg = w::text(ui, &format!(" +{}", r.more), font(size::XS, 400), k.text_tertiary);
-                            let last_row_y = ty + text_g.size().y - w::SNUG / 2.0;
-                            let lx = main_x + text_g.rows.last().map_or(tw, |row| row.rect().right());
-                            w::put_left(p, &mg, lx, last_row_y, k.text_tertiary);
+                        if cut {
+                            let tr = ui.interact(Rect::from_min_size(pos2(nx, cy - 12.0), vec2(ng.size().x, 24.0)), Id::unique(("hist-note", r.rec.id)), Sense::hover());
+                            w::tip(&tr, &r.text, None);
+                        }
+                        // Context.
+                        if show_ctx {
+                            if let Some(d) = &r.detail {
+                                let g = w::trunc(ui, d, font(size::SM, 400), k.text_secondary, ctx_w - 20.0);
+                                w::put_left(ui.painter(), &g, left + xs[4] + 10.0, cy, k.text_secondary);
+                            }
                         }
                     }
                 });
             },
-            None,
+            Some(&mut footer),
         );
-        out.close
+        out.close || close.get()
     }
 }
 

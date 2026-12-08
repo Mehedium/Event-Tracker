@@ -61,7 +61,7 @@ impl App {
         };
         let out = overlay::modal(
             ctx,
-            ModalSpec { id: Id::unique("dlg-settings"), width: 460.0, phase, confirm: false, body_height: None, title: "Settings" },
+            ModalSpec { id: Id::unique("dlg-settings"), width: 460.0, phase, confirm: false, body_height: None, icon: None, title: "Settings" },
             None,
             |ui| {
                 let width = ui.available_width();

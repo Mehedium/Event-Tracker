@@ -34,6 +34,8 @@ pub struct ModalSpec<'a> {
     pub confirm: bool,
     /// Fixed body height (History).
     pub body_height: Option<f32>,
+    /// Drawn before the title (Shop manager, History).
+    pub icon: Option<Icon>,
     pub title: &'a str,
 }
 
@@ -92,12 +94,18 @@ pub fn modal<R>(
             if cr.clicked() {
                 close = true;
             }
-            let title_max = close_r.left() - 10.0 - row.left();
+            let tx = if let Some(i) = spec.icon {
+                w::icon(&painter, pos2(row.left() + 9.0, row.center().y), 18.0, i, k.text_secondary);
+                row.left() + 18.0 + 10.0
+            } else {
+                row.left()
+            };
+            let title_max = close_r.left() - 10.0 - tx;
             let tf = font(size::LG, 600);
             let g = w::trunc(ui, spec.title, tf, k.text_primary, title_max);
-            w::put_left(&painter, &g, row.left(), row.center().y, k.text_primary);
+            w::put_left(&painter, &g, tx, row.center().y, k.text_primary);
             if let Some(extra) = title_extra {
-                let x = row.left() + g.size().x + 10.0;
+                let x = tx + g.size().x + 10.0;
                 let r = Rect::from_min_max(pos2(x, row.top()), pos2(close_r.left() - 10.0, row.bottom()));
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)));
                 extra(&mut child);
@@ -197,7 +205,7 @@ pub fn confirm(ctx: &Context, title: &str, label: &str, danger: bool, phase: Pha
             }
         });
     };
-    let out = modal(ctx, ModalSpec { id, width: 400.0, phase, confirm: true, body_height: None, title }, None, |_ui| (), Some(&mut footer));
+    let out = modal(ctx, ModalSpec { id, width: 400.0, phase, confirm: true, body_height: None, icon: None, title }, None, |_ui| (), Some(&mut footer));
     if out.close {
         res = ConfirmOut::Cancel;
     }

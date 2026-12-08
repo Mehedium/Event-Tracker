@@ -295,7 +295,7 @@ impl App {
         };
         let out = overlay::modal(
             ctx,
-            ModalSpec { id: Id::unique("dlg-same-day"), width: 460.0, phase, confirm: false, body_height: None, title: &title },
+            ModalSpec { id: Id::unique("dlg-same-day"), width: 460.0, phase, confirm: false, body_height: None, icon: None, title: &title },
             None,
             |ui| {
                 let width = ui.available_width();
@@ -341,7 +341,7 @@ impl App {
         let is_sale = matches!(mine, PWrite::UpdateSale { .. });
         let out = overlay::modal(
             ctx,
-            ModalSpec { id: Id::unique("dlg-conflict"), width: 480.0, phase, confirm: false, body_height: None, title: "Changed on the web" },
+            ModalSpec { id: Id::unique("dlg-conflict"), width: 480.0, phase, confirm: false, body_height: None, icon: None, title: "Changed on the web" },
             None,
             |ui| {
                 let width = ui.available_width();

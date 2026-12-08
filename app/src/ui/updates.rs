@@ -140,7 +140,7 @@ impl App {
         let progress = self.upd.progress;
         let out = overlay::modal(
             ctx,
-            ModalSpec { id: Id::unique("dlg-updates"), width: 480.0, phase, confirm: false, body_height: None, title: "Updates" },
+            ModalSpec { id: Id::unique("dlg-updates"), width: 480.0, phase, confirm: false, body_height: None, icon: None, title: "Updates" },
             None,
             |ui| {
                 let width = ui.available_width();

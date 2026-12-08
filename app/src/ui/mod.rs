@@ -76,6 +76,19 @@ pub enum Page {
     Warranty,
 }
 
+impl Page {
+    /// In tab order (Ctrl 1, 2, 3…).
+    pub const ALL: [Page; 3] = [Page::Events, Page::Sales, Page::Warranty];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Page::Events => "Events",
+            Page::Sales => "Add sale",
+            Page::Warranty => "Warranty log",
+        }
+    }
+}
+
 /// A layer that animates in and out (dialogs, the confirm, the selection bar).
 #[derive(Clone, Copy)]
 struct Life {
@@ -784,7 +797,36 @@ impl App {
             }
             return;
         }
-        if self.any_dialog() || self.menu.is_some() || self.dialog.is_some() {
+        if self.any_dialog() || self.dialog.is_some() {
+            return;
+        }
+        // Page switching: Ctrl 1–4, or Ctrl Tab / Ctrl Shift Tab to step through.
+        if self.portal_on() {
+            let digits = [Key::Num1, Key::Num2, Key::Num3, Key::Num4];
+            let mut go = None;
+            for (i, d) in digits.iter().enumerate().take(Page::ALL.len()) {
+                if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND, *d)) {
+                    go = Some(Page::ALL[i]);
+                }
+            }
+            let at = Page::ALL.iter().position(|p| *p == self.page).unwrap_or(0);
+            let n = Page::ALL.len();
+            if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab)) {
+                go = Some(Page::ALL[(at + n - 1) % n]);
+            } else if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND, Key::Tab)) {
+                go = Some(Page::ALL[(at + 1) % n]);
+            }
+            if let Some(p) = go {
+                ctx.memory_mut(|m| {
+                    if let Some(f) = m.focused() {
+                        m.surrender_focus(f);
+                    }
+                });
+                self.set_page(ctx, p);
+                return;
+            }
+        }
+        if self.menu.is_some() {
             return;
         }
         let text_focus = ctx.egui_wants_keyboard_input();

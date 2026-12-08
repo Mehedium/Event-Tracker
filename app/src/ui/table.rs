@@ -170,6 +170,8 @@ impl App {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("table-body"));
         child.set_clip_rect(body.intersect(ui.clip_rect()));
         let mut acts: Vec<RowAct> = Vec::new();
+        let since = self.page_since;
+        let reduce = w::reduce_motion();
         egui::ScrollArea::vertical().id_salt("table").auto_shrink([false, false]).show_viewport(&mut child, |ui, vp| {
             let total = 4.0 + n as f32 * ROW_H;
             ui.set_height(total);
@@ -183,6 +185,7 @@ impl App {
             let first = (((vp.top() - 4.0) / ROW_H).floor().max(0.0) as usize).saturating_sub(2);
             let last = (((vp.bottom() - 4.0) / ROW_H).ceil().max(0.0) as usize + 2).min(n);
             let x_shift = origin.x - body.left();
+            let first_visible = ((vp.top() - 4.0) / ROW_H).floor().max(0.0) as usize;
             let cols = Cols::new(cols.x[0] + x_shift, cols.x[7] - cols.x[0], narrow);
             // Pointer row (for hover tints and the dividers next to it).
             let hover_i = ui.input(|i| i.pointer.hover_pos()).filter(|p| ui.clip_rect().contains(*p) && ui.ctx().layer_id_at(*p) == Some(ui.layer_id())).and_then(|p| {
@@ -200,6 +203,16 @@ impl App {
                 let hovered = hover_i == Some(i);
                 // New rows slide down 6 px and fade in; an accent wash fades over 1.6 s.
                 let (mut alpha, mut dy, mut flash) = (1.0, 0.0, 0.0);
+                // Entrance cascade after switching to the page.
+                if !reduce {
+                    let j = i.saturating_sub(first_visible).min(14) as f64;
+                    let tt = ((now - since - j * 0.045) / 0.56).clamp(0.0, 1.0) as f32;
+                    if tt < 1.0 {
+                        ui.ctx().request_repaint();
+                        alpha = w::smoothstep(0.0, 0.85, tt);
+                        dy = 12.0 * (1.0 - w::ease_out(tt));
+                    }
+                }
                 if let Some(&t0) = self.fresh.get(&id) {
                     let a = (now - t0) as f32;
                     let e = w::ease_out((a / 0.32).clamp(0.0, 1.0));
@@ -354,7 +367,10 @@ impl App {
                 let br = Rect::from_min_size(pos2(x - bw, cy - 13.0), vec2(bw, 26.0));
                 let label = if cols.narrow { "" } else if done { "Reopen" } else { "Done" };
                 let b = if done { Btn::new(label).icon(Icon::Undo, 14.0) } else { Btn::new(label).icon(Icon::Check, 14.0).kind(Kind::Done) };
+                let was = ui.opacity();
+                ui.multiply_opacity(alpha);
                 let resp = b.sm().width(bw).id(("st", id)).show_at(ui, br);
+                ui.set_opacity(was);
                 if !done {
                     w::tip(&resp, "Mark resolved", Some("Enter"));
                 }

@@ -100,10 +100,11 @@ impl App {
         }
         // Page switch (portal turned on).
         if self.portal_on() {
-            let pages = [super::Page::Events, super::Page::Sales, super::Page::Warranty];
+            let pages = super::Page::ALL;
             let sel = pages.iter().position(|p| *p == self.page).unwrap_or(0);
             let tx0 = x + if width >= 1080.0 { 20.0 } else { 12.0 };
-            let (hit, r) = w::tabs_at(ui, Id::unique("pages"), tx0, cy, &["Events", "Add sale", "Warranty log"], sel);
+            let labels: Vec<&str> = pages.iter().map(|p| p.label()).collect();
+            let (hit, r) = w::tabs_tips(ui, Id::unique("pages"), tx0, cy, &labels, sel, &["Ctrl 1", "Ctrl 2", "Ctrl 3", "Ctrl 4"]);
             if let Some(i) = hit {
                 self.set_page(&ctx, pages[i]);
             }
