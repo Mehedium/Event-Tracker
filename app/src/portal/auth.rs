@@ -24,6 +24,13 @@ pub struct Account {
     pub name: String,
 }
 
+impl Session {
+    /// The pretend sign-in demo mode uses (no tokens; nothing is ever sent).
+    pub fn demo() -> Session {
+        Session { account: Account { email: "demo@example.com".into(), name: "Demo".into() }, refresh: String::new(), id_token: String::new(), expires: Instant::now() }
+    }
+}
+
 impl Account {
     /// What the web portal writes as `enteredBy` / `author`.
     pub fn author(&self) -> String {

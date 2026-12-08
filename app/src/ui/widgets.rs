@@ -187,6 +187,8 @@ pub enum Kind {
     Danger,
     DangerSolid,
     Done,
+    /// A marked state in one colour: a soft vertical gradient of it, its ring, its text.
+    Tint(Color32),
 }
 
 pub struct Btn<'a> {
@@ -311,6 +313,10 @@ impl<'a> Btn<'a> {
             Kind::Ghost => (Color32::TRANSPARENT, k.state_hover, k.text_primary),
             Kind::DangerSolid => (with_alpha(k.danger, 0.92), k.danger, Color32::WHITE),
             Kind::Done => (with_alpha(k.success, 0.12), with_alpha(k.success, 0.20), k.success),
+            Kind::Tint(c) => {
+                let (fg, _, _) = pill_colors(c);
+                (with_alpha(c, if dark() { 0.30 } else { 0.16 }), with_alpha(c, if dark() { 0.40 } else { 0.24 }), fg)
+            }
         };
         let fg = self.fg.unwrap_or(fg);
         let mut bgc = theme::lerp(bg, bg_h, h);
@@ -333,6 +339,13 @@ impl<'a> Btn<'a> {
             Kind::Done => {
                 fill(&p, rect, r, bgc);
                 ring(&p, rect, r, 1.0, with_alpha(k.success, 0.22));
+            }
+            Kind::Tint(c) => {
+                // Lighter at the top, deeper at the bottom.
+                let (top, h) = (rect.top(), rect.height().max(1.0));
+                let deep = theme::lerp(bgc, with_alpha(c, if dark() { 0.46 } else { 0.30 }), 0.6);
+                paint::rounded_mesh(&p, rect, r, &|q| theme::lerp(bgc, deep, ((q.y - top) / h).clamp(0.0, 1.0)));
+                ring(&p, rect, r, 1.0, with_alpha(c, if dark() { 0.50 } else { 0.34 }));
             }
             Kind::Normal | Kind::Danger => {
                 fill(&p, rect, r, bgc);
@@ -462,7 +475,7 @@ pub struct InputOut {
 }
 
 /// Paints the `.input` box (or `.textarea`) state: focus ring or invalid ring.
-fn input_box(p: &Painter, rect: Rect, focused: f32, invalid: bool) {
+pub(super) fn input_box(p: &Painter, rect: Rect, focused: f32, invalid: bool) {
     let k = t();
     let r = 8.0;
     fill(p, rect, r, k.input_bg);

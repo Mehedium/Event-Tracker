@@ -33,12 +33,16 @@ pub enum Icon {
     Refresh,
     ChevronLeft,
     ChevronRight,
+    Calendar,
+    Clock,
 }
 
 impl Icon {
     fn path(self) -> &'static str {
         match self {
             Icon::Plus => "M12 5v14M5 12h14",
+            Icon::Calendar => "M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z",
+            Icon::Clock => "M12 6v6l4 2M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z",
             Icon::Check => "M20 6 9 17l-5-5",
             Icon::Undo => "M3 7v6h6M21 17a9 9 0 0 0-15-6.7L3 13",
             Icon::Trash => "M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2",

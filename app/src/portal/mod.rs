@@ -10,6 +10,7 @@
 
 pub mod auth;
 pub mod cache;
+pub mod demo;
 pub mod fs;
 pub mod model;
 pub mod worker;
@@ -22,6 +23,7 @@ pub const SALES: &str = "sales";
 pub const PRODUCTS: &str = "product_tracker";
 pub const AUDIT: &str = "audit_log";
 pub const SHOPS: &str = "shops";
+pub const PRICES: &str = "price_list";
 
 /// Cryptographically random bytes from the OS.
 pub fn random_bytes(n: usize) -> Vec<u8> {

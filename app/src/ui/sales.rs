@@ -1,6 +1,6 @@
-//! Add sale: date, sale, cost, profit. Typing any two fills in the third; the margin and the
-//! cost/profit split roll to their new values. A save checks the day first (warn, never
-//! block), then plays a short glow and spark, and offers Undo.
+//! Add sale: date, then sale, profit and cost, each typed by hand (none fills in from the
+//! others). The margin and the cost/profit split roll to their new values. A save checks the
+//! day first (warn, never block), then plays a short glow and spark, and offers Undo.
 
 use chrono::{Datelike, NaiveDate};
 use egui::{pos2, vec2, Color32, Id, Rect, Sense, Ui};
@@ -19,7 +19,8 @@ pub enum Field {
     Profit,
 }
 
-const FIELDS: [Field; 3] = [Field::Sale, Field::Cost, Field::Profit];
+/// On-screen order.
+const FIELDS: [Field; 3] = [Field::Sale, Field::Profit, Field::Cost];
 const CELEBRATE: f64 = 0.8;
 
 #[derive(Default)]
@@ -27,9 +28,6 @@ pub struct SaleUi {
     /// None = today.
     pub date: Option<NaiveDate>,
     vals: [String; 3],
-    /// Fields the user typed, most recent last (the auto-filled one is not in here).
-    order: Vec<Field>,
-    auto: Option<Field>,
     pub editing: Option<Sale>,
     pub saving: bool,
     pub focus: Option<Field>,
@@ -69,50 +67,13 @@ impl SaleUi {
         parse_amount(&self.vals[idx(f)])
     }
 
-    /// The user typed into `f`: re-derive the field they didn't type.
+    /// The user typed into `f`.
     pub fn edited(&mut self, f: Field) {
         self.invalid[idx(f)] = false;
-        if self.auto == Some(f) {
-            self.auto = None;
-        }
-        self.order.retain(|x| *x != f);
-        if !self.vals[idx(f)].trim().is_empty() {
-            self.order.push(f);
-        }
-        if self.order.len() < 2 {
-            if let Some(a) = self.auto.take() {
-                self.vals[idx(a)].clear();
-            }
-            return;
-        }
-        let (a, b) = (self.order[self.order.len() - 1], self.order[self.order.len() - 2]);
-        let target = FIELDS.into_iter().find(|x| *x != a && *x != b).unwrap_or(Field::Profit);
-        self.order.retain(|x| *x != target);
-        match (self.val(a), self.val(b)) {
-            (Some(_), Some(_)) => {
-                let v = |f: Field| self.val(f).unwrap_or(0.0);
-                let out = match target {
-                    Field::Sale => v(Field::Cost) + v(Field::Profit),
-                    Field::Cost => v(Field::Sale) - v(Field::Profit),
-                    Field::Profit => v(Field::Sale) - v(Field::Cost),
-                };
-                self.vals[idx(target)] = fmt_amount(out);
-                self.auto = Some(target);
-                self.invalid[idx(target)] = false;
-            }
-            _ => {
-                if self.auto == Some(target) {
-                    self.vals[idx(target)].clear();
-                    self.auto = None;
-                }
-            }
-        }
     }
 
     pub fn clear(&mut self) {
         self.vals = Default::default();
-        self.order.clear();
-        self.auto = None;
         self.editing = None;
         self.invalid = [false; 3];
         self.focus = Some(Field::Sale);
@@ -122,8 +83,6 @@ impl SaleUi {
         self.clear();
         self.date = NaiveDate::parse_from_str(&s.date, "%Y-%m-%d").ok();
         self.vals = [fmt_amount(s.sale), fmt_amount(s.cost), fmt_amount(s.profit)];
-        self.order = vec![Field::Sale, Field::Cost];
-        self.auto = Some(Field::Profit);
         self.editing = Some(s.clone());
         self.focus = Some(Field::Sale);
     }
@@ -196,10 +155,15 @@ impl App {
         }
         self.refresh_btn(ui, Rect::from_min_size(pos2(panel.right() - 12.0 - 30.0, cy - 15.0), vec2(30.0, 30.0)));
 
-        // ── Form ──
+        // ── Form: centred in the page (a little above the middle), Save across the full row. ──
         let colw = (panel.width() - 48.0).min(560.0);
         let left = panel.center().x - colw / 2.0;
-        let mut y = panel.top() + 96.0 + 10.0 * (1.0 - enter);
+        let missing = if self.pm.loaded && self.sale.editing.is_none() { self.pm.missing_days(today) } else { Vec::new() };
+        let edit_h = if self.sale.editing.is_some() { 34.0 } else { 0.0 };
+        let form_h = edit_h + 20.0 + 34.0 + 22.0 + 8.0 + 8.0 + 18.0 + 14.0 + 36.0 + if missing.is_empty() { 0.0 } else { 28.0 + 26.0 };
+        let below_row = cy + 15.0 + 24.0;
+        let room = panel.bottom() - below_row;
+        let mut y = (below_row + ((room - form_h) * 0.42).max(0.0)).round() + 10.0 * (1.0 - enter);
         let mut p = ui.painter().clone();
         p.multiply_opacity(enter);
 
@@ -211,20 +175,24 @@ impl App {
             if b.id("sale-cancel-edit").show_at(ui, Rect::from_min_size(pos2(left + colw - bw, y), vec2(bw, 26.0))).clicked() {
                 self.sale.clear();
             }
-            y += 34.0;
+            y += edit_h;
         }
 
         let gap = 12.0;
         let fw = (colw - 2.0 * gap) / 3.0;
         let mut enter_pressed = false;
-        let labels = ["Sale", "Cost", "Profit"];
         let busy = self.sale.saving || celebrating.is_some();
         for (i, f) in FIELDS.into_iter().enumerate() {
             let x = left + i as f32 * (fw + gap);
-            let g = w::text(ui, labels[i], font(size::SM, 500), k.text_secondary);
+            let label = match f {
+                Field::Sale => "Sale",
+                Field::Profit => "Profit",
+                Field::Cost => "Cost",
+            };
+            let g = w::text(ui, label, font(size::SM, 500), k.text_secondary);
             p.galley(pos2(x, y), g, k.text_secondary);
             let r = Rect::from_min_size(pos2(x, y + 20.0), vec2(fw, 34.0));
-            let id = Id::unique(("sale-field", i));
+            let id = Id::unique(("sale-field", idx(f)));
             if self.sale.focus == Some(f) || (!self.sale.focused_once && f == Field::Sale) {
                 let mut flag = true;
                 if w::take_focus(ui, &mut flag, id) {
@@ -232,7 +200,7 @@ impl App {
                     self.sale.focused_once = true;
                 }
             }
-            let o = Input::new(id, &mut self.sale.vals[i]).placeholder("0").invalid(self.sale.invalid[i]).show_at(ui, r);
+            let o = Input::new(id, &mut self.sale.vals[idx(f)]).placeholder("0").invalid(self.sale.invalid[idx(f)]).show_at(ui, r);
             if o.changed && !busy {
                 self.sale.edited(f);
             }
@@ -243,7 +211,7 @@ impl App {
         // Split bar + margin, both easing to their targets.
         let (sale, cost, profit) = (self.sale.val(Field::Sale), self.sale.val(Field::Cost), self.sale.val(Field::Profit));
         let s = sale.unwrap_or(0.0);
-        let (cost_share, profit_share) = if s > 0.0 { ((cost.unwrap_or(s - profit.unwrap_or(0.0)) / s).clamp(0.0, 1.0) as f32, (profit.unwrap_or(0.0) / s).clamp(0.0, 1.0) as f32) } else { (0.0, 0.0) };
+        let (cost_share, profit_share) = if s > 0.0 { ((cost.unwrap_or(0.0) / s).clamp(0.0, 1.0) as f32, (profit.unwrap_or(0.0) / s).clamp(0.0, 1.0) as f32) } else { (0.0, 0.0) };
         let margin = if s > 0.0 { (profit.unwrap_or(0.0) / s * 100.0) as f32 } else { 0.0 };
         let dur = if w::reduce_motion() { 0.0 } else { 0.35 };
         let c_anim = ctx.animate_value_with_time(Id::unique("sale-cost-share"), cost_share, dur);
@@ -270,11 +238,10 @@ impl App {
         let mpos = pos2(left, bar.bottom() + 8.0);
         p.galley(mpos, mg.clone(), mc);
 
-        // Save.
+        // Save: the full width of the form.
         let label = if self.sale.editing.is_some() { "Update" } else { "Save" };
-        let btn = Btn::new(label).icon(Icon::Check, 15.0).kind(Kind::Primary).enabled(!busy);
-        let bw = btn.measure(ui);
-        let br = Rect::from_min_size(pos2(left + colw - bw, bar.bottom() + 8.0), vec2(bw, 30.0));
+        let btn = Btn::new(label).icon(Icon::Check, 15.0).kind(Kind::Primary).enabled(!busy).width(colw);
+        let br = Rect::from_min_size(pos2(left, bar.bottom() + 8.0 + 18.0 + 14.0), vec2(colw, 36.0));
         let resp = btn.id("sale-save").show_at(ui, br);
         w::tip(&resp, label, Some("Enter"));
 
@@ -299,33 +266,40 @@ impl App {
             self.save_sale();
         }
 
-        // Missing days (operating days in the last 30 with no sale).
-        if self.pm.loaded && self.sale.editing.is_none() {
-            let missing = self.pm.missing_days(today);
-            if !missing.is_empty() {
-                let y = br.bottom() + 36.0;
-                let g = w::text(ui, "No sale yet", font(size::SM, 400), k.text_tertiary);
-                w::put_left(&p, &g, left, y + 13.0, k.text_tertiary);
-                let mut x = left + g.size().x + 10.0;
-                let shown = missing.len().min(8);
-                for d in missing.iter().rev().take(shown).rev() {
-                    let l = model::short_date(&model::iso(*d), today.year());
-                    let b = Btn::new(&l).sm();
-                    let bw = b.measure(ui);
-                    if x + bw > left + colw {
-                        break;
-                    }
-                    let r = Rect::from_min_size(pos2(x, y), vec2(bw, 26.0));
-                    if b.id(("missing", model::iso(*d))).show_at(ui, r).clicked() {
-                        self.sale.date = Some(*d);
-                        self.sale.focus = Some(Field::Sale);
-                    }
-                    x += bw + 6.0;
+        // Missing days (operating days in the last 30 with no sale), centred under the form.
+        if !missing.is_empty() {
+            let y = br.bottom() + 28.0;
+            let g = w::text(ui, "No sale yet", font(size::SM, 400), k.text_tertiary);
+            let mut chips: Vec<(chrono::NaiveDate, String, f32)> = Vec::new();
+            let mut row_w = g.size().x;
+            for d in missing.iter().rev().take(8) {
+                let l = model::short_date(&model::iso(*d), today.year());
+                let bw = Btn::new(&l).sm().measure(ui);
+                if row_w + 10.0 + bw > colw - 40.0 {
+                    break;
                 }
-                if missing.len() > shown {
-                    let g = w::text(ui, &format!("+{}", missing.len() - shown), num(size::SM, 400), k.text_tertiary);
-                    w::put_left(&p, &g, x + 2.0, y + 13.0, k.text_tertiary);
+                row_w += if chips.is_empty() { 10.0 } else { 6.0 } + bw;
+                chips.push((*d, l, bw));
+            }
+            chips.reverse();
+            let more = missing.len() - chips.len();
+            let more_g = (more > 0).then(|| w::text(ui, &format!("+{more}"), num(size::SM, 400), k.text_tertiary));
+            if let Some(mg) = &more_g {
+                row_w += 8.0 + mg.size().x;
+            }
+            let mut x = (panel.center().x - row_w / 2.0).round();
+            w::put_left(&p, &g, x, y + 13.0, k.text_tertiary);
+            x += g.size().x + 10.0;
+            for (d, l, bw) in &chips {
+                let r = Rect::from_min_size(pos2(x, y), vec2(*bw, 26.0));
+                if Btn::new(l).sm().id(("missing", model::iso(*d))).show_at(ui, r).clicked() {
+                    self.sale.date = Some(*d);
+                    self.sale.focus = Some(Field::Sale);
                 }
+                x += bw + 6.0;
+            }
+            if let Some(mg) = more_g {
+                w::put_left(&p, &mg, x + 2.0, y + 13.0, k.text_tertiary);
             }
         }
         let _ = ui.allocate_rect(Rect::NOTHING, Sense::hover());
@@ -374,21 +348,14 @@ mod tests {
     }
 
     #[test]
-    fn any_two_fill_the_third() {
+    fn fields_never_fill_each_other() {
         let mut s = SaleUi::default();
         typed(&mut s, Field::Sale, "12,000");
-        assert_eq!(s.vals[2], "");
-        typed(&mut s, Field::Cost, "10000");
-        assert_eq!(s.vals[2], "2000");
-        // Profit typed over the derived value: the least recently typed one (sale) follows.
-        typed(&mut s, Field::Profit, "2500");
-        assert_eq!(s.vals[0], "12500");
-        // Clearing one of the two clears the derived one.
-        typed(&mut s, Field::Profit, "");
-        assert_eq!(s.vals[0], "");
-        typed(&mut s, Field::Cost, "100.5");
-        typed(&mut s, Field::Profit, "20.25");
-        assert_eq!(s.vals[0], "120.75");
+        typed(&mut s, Field::Profit, "2000");
+        assert_eq!(s.vals[idx(Field::Cost)], "");
+        typed(&mut s, Field::Cost, "9000");
+        assert_eq!(s.vals[idx(Field::Sale)], "12,000");
+        assert_eq!(s.vals[idx(Field::Profit)], "2000");
     }
 
     #[test]

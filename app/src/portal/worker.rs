@@ -120,6 +120,8 @@ struct Status {
     error: Option<String>,
     synced_at: Option<i64>,
     signing_in: bool,
+    /// When a sync last found no connection (cleared by the next good one).
+    offline_at: Option<i64>,
 }
 
 struct W {
@@ -138,6 +140,10 @@ struct W {
 type Fields = Map<String, Value>;
 
 const OVERLAP_MS: i64 = 10 * 60 * 1000;
+/// A same-day check answers from the cache when the last sync is younger than this.
+const DAY_FRESH_MS: i64 = 2 * 60 * 1000;
+/// After a failed sync, writes skip the network (straight to the queue) for this long.
+const OFFLINE_HOLD_MS: i64 = 60 * 1000;
 const WEEK_MS: i64 = 7 * 24 * 3600 * 1000;
 
 fn ts_millis(rfc: &str) -> Option<i64> {
@@ -198,7 +204,12 @@ impl W {
                 }
                 PCmd::Sync { full } => self.sync(full),
                 PCmd::CheckDay { tag, date } => {
-                    self.sync(false);
+                    // Answer from the cache when it's fresh, or when we're offline anyway:
+                    // a sync here is what made saving take seconds.
+                    let fresh = self.st.synced_at.is_some_and(|t| now_millis() - t < DAY_FRESH_MS);
+                    if !fresh && !self.offline_recently() {
+                        self.sync(false);
+                    }
                     let existing = self.cache.as_ref().map(|c| c.all(SALES).iter().map(|(d, p)| Sale::from_doc(d, *p)).filter(|s| s.date == date).collect()).unwrap_or_default();
                     self.send(PMsg::Day { tag, date, existing });
                 }
@@ -217,6 +228,23 @@ impl W {
     }
 
     fn configure(&mut self, cfg: PortalSettings) {
+        if super::demo::on() {
+            self.cfg = cfg;
+            if self.cache.is_none() {
+                match Cache::open(&self.data_dir.join("portal_demo.db")) {
+                    Ok(mut c) => {
+                        super::demo::seed(&mut c, super::shop_now());
+                        self.cache = Some(c);
+                    }
+                    Err(e) => self.st.error = Some(format!("Couldn't open portal_demo.db: {e}")),
+                }
+            }
+            self.fs = None;
+            self.session = Some(Session::demo());
+            self.st.synced_at = Some(now_millis());
+            self.publish();
+            return;
+        }
         let same_project = cfg.project_id.trim() == self.cfg.project_id.trim();
         let same_auth = same_project && cfg.api_key.trim() == self.cfg.api_key.trim();
         self.cfg = cfg;
@@ -305,6 +333,11 @@ impl W {
     // ── Sync ──
 
     fn sync(&mut self, full: bool) {
+        if super::demo::on() {
+            self.st.synced_at = Some(now_millis());
+            self.publish();
+            return;
+        }
         if self.session.is_none() || self.fs.is_none() || self.cache.is_none() {
             return;
         }
@@ -315,6 +348,7 @@ impl W {
         match r {
             Ok(()) => {
                 self.st.error = None;
+                self.st.offline_at = None;
                 let now = now_millis();
                 self.st.synced_at = Some(now);
                 if let Some(c) = &self.cache {
@@ -322,6 +356,9 @@ impl W {
                 }
             }
             Err(e) => {
+                if let FsError::Offline(_) = e {
+                    self.st.offline_at = Some(now_millis());
+                }
                 if let FsError::Auth(_) = e {
                     if let Some(s) = &mut self.session {
                         s.invalidate();
@@ -477,11 +514,15 @@ impl W {
         if self.session.is_none() || self.cache.is_none() {
             return Err(WriteErr::Failed("Not signed in to the portal.".into()));
         }
-        // Sync first (skip when it just ran), so conflicts and same-day entries are current.
-        let fresh = self.st.synced_at.is_some_and(|t| now_millis() - t < 15_000);
-        if !fresh {
-            self.sync(false);
+        if super::demo::on() {
+            let (coll, id) = target(&w);
+            let before = self.cache.as_ref().unwrap().get(coll, &id).map(|(d, _)| d.fields);
+            let mut ok = self.apply_locally(w, false);
+            ok.before = before;
+            return Ok(ok);
         }
+        // No sync first: edits carry the `updateTime` precondition, so the server refuses a
+        // stale one and the conflict path below fetches the newer copy.
         // An edit that started from an older version than the cache now holds.
         if let PWrite::UpdateSale { id, base, .. } | PWrite::UpdateProduct { id, base, .. } = &w {
             let coll = target(&w).0;
@@ -491,11 +532,24 @@ impl W {
                 _ => {}
             }
         }
+        if self.offline_recently() {
+            return Ok(self.queue_locally(w));
+        }
         let token = match self.token() {
             Ok(t) => t,
-            Err(FsError::Offline(_)) => return Ok(self.queue_locally(w)),
+            Err(FsError::Offline(_)) => {
+                self.st.offline_at = Some(now_millis());
+                return Ok(self.queue_locally(w));
+            }
             Err(e) => return Err(WriteErr::Failed(e.to_string())),
         };
+        // Older offline changes go first, so a change to the same document lands in order.
+        if self.cache.as_ref().is_some_and(|c| c.queued() > 0) {
+            if let Err(FsError::Offline(_)) = self.flush(&token) {
+                self.st.offline_at = Some(now_millis());
+                return Ok(self.queue_locally(w));
+            }
+        }
         let before = {
             let (coll, id) = target(&w);
             self.cache.as_ref().unwrap().get(coll, &id).map(|(d, _)| d.fields)
@@ -505,7 +559,10 @@ impl W {
                 ok.before = before;
                 Ok(ok)
             }
-            Err(FsError::Offline(_)) => Ok(self.queue_locally(w)),
+            Err(FsError::Offline(_)) => {
+                self.st.offline_at = Some(now_millis());
+                Ok(self.queue_locally(w))
+            }
             Err(FsError::Conflict) | Err(FsError::NotFound) => {
                 let (coll, id) = target(&w);
                 match self.fs.as_ref().unwrap().get(&token, coll, &id) {
@@ -522,6 +579,10 @@ impl W {
             }
             Err(e) => Err(WriteErr::Failed(e.to_string())),
         }
+    }
+
+    fn offline_recently(&self) -> bool {
+        self.st.offline_at.is_some_and(|t| now_millis() - t < OFFLINE_HOLD_MS)
     }
 
     fn author(&self) -> String {
@@ -559,6 +620,11 @@ impl W {
     }
 
     fn queue_locally(&mut self, w: PWrite) -> WriteOk {
+        self.apply_locally(w, true)
+    }
+
+    /// Applies a write to the cache; `queue`: also keep it to send later (shown as pending).
+    fn apply_locally(&mut self, w: PWrite, queue: bool) -> WriteOk {
         let (coll, id) = target(&w);
         let (cur, after) = self.fields_for(&w);
         let mut w = w;
@@ -574,18 +640,20 @@ impl W {
                 f.insert("status".into(), json!("unmarked"));
                 f.insert("soldAtMillis".into(), Value::Null);
                 f.insert("createdAtMillis".into(), json!(now_millis()));
-                c.put(coll, &Doc { id: id.clone(), fields: f, update_time: String::new() }, true);
+                c.put(coll, &Doc { id: id.clone(), fields: f, update_time: String::new() }, queue);
             }
             (_, Some(f)) => {
                 let mut merged = cur.clone().unwrap_or_default();
                 merged.extend(f);
                 let ut = c.get(coll, &id).map(|(d, _)| d.update_time).unwrap_or_default();
-                c.put(coll, &Doc { id: id.clone(), fields: merged, update_time: ut }, true);
+                c.put(coll, &Doc { id: id.clone(), fields: merged, update_time: ut }, queue);
             }
             _ => {}
         }
-        c.enqueue(&serde_json::to_value(&w).unwrap_or_default());
-        WriteOk { id, queued: true, track_num: track, before: cur }
+        if queue {
+            c.enqueue(&serde_json::to_value(&w).unwrap_or_default());
+        }
+        WriteOk { id, queued: queue, track_num: track, before: cur }
     }
 
     /// Sends one write (and its audit row) as a single commit, then updates the cache.

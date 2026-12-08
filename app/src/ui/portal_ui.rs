@@ -17,7 +17,7 @@ pub enum PThen {
     CheckDay,
     SaveSale { id: String, edit: Option<Sale> },
     SaveProduct { edit: bool },
-    Status { id: String, prev: String, label: String },
+    Status { id: String, status: String, prev: String, label: String },
     DeleteProduct { label: String },
     Undo,
 }
@@ -118,7 +118,8 @@ impl App {
     }
 
     fn portal_ok(&mut self, ctx: &Context, then: PThen, ok: WriteOk) {
-        let offline = ok.queued.then(|| "Sends when back online".to_string());
+        // Honest about where it went: queued writes haven't reached the database yet.
+        let offline = ok.queued.then(|| "Not sent yet: no connection. Sends when back online.".to_string());
         match then {
             PThen::CheckDay => {}
             PThen::SaveSale { id, edit } => {
@@ -144,20 +145,23 @@ impl App {
                 }
                 self.toast(ctx, title, ToastOpts { kind: ToastKind::Success, body: offline, ..Default::default() });
             }
-            PThen::Status { id, prev, label } => {
-                let now_st = self.wl.overrides.get(&id).cloned().unwrap_or_default();
-                let title = match now_st.as_str() {
-                    "sold" => format!("{label} sold"),
-                    "returned" => format!("{label} returned"),
-                    _ => format!("{label} unmarked"),
+            PThen::Status { id, status, prev, label } => {
+                let (title, kind) = match status.as_str() {
+                    "sold" => (format!("{label} marked as sold"), ToastKind::Success),
+                    "returned" => (format!("{label} marked as returned"), ToastKind::Info),
+                    _ => (format!("{label} unmarked"), ToastKind::Info),
                 };
-                self.toast(ctx, title, ToastOpts { body: offline, action: Some(("Undo".into(), ToastAction::Portal(PWrite::SetStatus { id, status: prev }))), ..Default::default() });
+                self.toast(ctx, title, ToastOpts { kind, body: offline, action: Some(("Undo".into(), ToastAction::Portal(PWrite::SetStatus { id, status: prev }))), ..Default::default() });
             }
             PThen::DeleteProduct { label } => {
                 let action = ok.before.map(|fields| ("Undo".to_string(), ToastAction::Portal(PWrite::Restore { coll: crate::portal::PRODUCTS.into(), id: ok.id.clone(), fields })));
-                self.toast(ctx, format!("{label} deleted"), ToastOpts { body: offline, action, ..Default::default() });
+                self.toast(ctx, format!("{label} deleted"), ToastOpts { kind: ToastKind::Delete, body: offline, action, ..Default::default() });
             }
-            PThen::Undo => {}
+            PThen::Undo => {
+                if ok.queued {
+                    self.toast(ctx, "Undone here", ToastOpts { body: offline, ..Default::default() });
+                }
+            }
         }
     }
 
@@ -172,13 +176,28 @@ impl App {
                     WriteErr::Conflict(_) => "It changed on the web".to_string(),
                     WriteErr::Failed(m) => m,
                 };
-                self.error(ctx, "Couldn't change the status", &msg);
+                let label = match &then {
+                    PThen::Status { label, .. } => label.clone(),
+                    _ => String::new(),
+                };
+                self.error(ctx, &format!("Couldn't change {label}"), &msg);
             }
-            (PThen::DeleteProduct { .. }, e) => {
+            (PThen::DeleteProduct { label }, e) => {
                 self.wl.hidden.clear();
-                if let WriteErr::Failed(m) = e {
-                    self.error(ctx, "Couldn't delete", &m);
-                }
+                let msg = match e {
+                    WriteErr::Deleted => format!("{label} was already deleted on the web"),
+                    WriteErr::Conflict(_) => "It changed on the web".to_string(),
+                    WriteErr::Failed(m) => m,
+                };
+                self.error(ctx, &format!("Couldn't delete {label}"), &msg);
+            }
+            (PThen::Undo, e) => {
+                let msg = match e {
+                    WriteErr::Deleted => "It was deleted on the web".to_string(),
+                    WriteErr::Conflict(_) => "It changed on the web".to_string(),
+                    WriteErr::Failed(m) => m,
+                };
+                self.error(ctx, "Couldn't undo", &msg);
             }
             (_, WriteErr::Deleted) => {
                 if self.dialog_open(DialogKind::Product) {

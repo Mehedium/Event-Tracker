@@ -25,35 +25,39 @@ pub fn height(width: f32) -> f32 {
     }
 }
 
-/// `.btn.btn--sm.filter-btn`: label or shop pill, then a chevron.
+/// `.btn.btn--sm.filter-btn`: a label, or a picked shop (the whole button in the shop's
+/// colour, like its badge), then a chevron.
 pub(super) fn filter_btn(ui: &mut Ui, id: Id, x: f32, cy: f32, label: Option<&str>, pill: Option<(&str, Color32)>, open: bool) -> (egui::Response, Rect) {
     let k = t();
-    let (content_w, pill_w) = if let Some((name, _)) = pill {
-        let pw = w::pill_width(ui, name).min(160.0);
-        (pw, pw)
-    } else {
-        (w::galley_w(ui, label.unwrap_or(""), font(size::SM, 500)), 0.0)
+    let (text, lf) = match pill {
+        Some((name, _)) => (name, font(size::SM, 600)),
+        None => (label.unwrap_or(""), font(size::SM, 500)),
     };
+    let content_w = w::galley_w(ui, text, lf.clone());
     let wdt = (10.0 + content_w + 6.0 + 13.0 + 10.0).min(220.0).ceil();
     let rect = Rect::from_min_size(pos2(x, cy - 13.0), vec2(wdt, 26.0));
     let resp = ui.interact(rect, id, Sense::click());
     let h = w::anim(ui, id.with("h"), resp.hovered() || open, w::T_FAST);
     let p = ui.painter();
-    w::fill(p, rect, 8.0, super::theme::lerp(k.control_bg, k.control_bg_hover, h));
-    w::ring(p, rect, 8.0, 1.0, k.control_border);
-    w::top_line(p, rect, 8.0, k.highlight_top);
-    let mut cx = rect.left() + 10.0;
-    if let Some((name, color)) = pill {
-        let pr = Rect::from_min_size(pos2(cx, cy - 11.0), vec2(pill_w, 22.0));
-        w::shop_pill_at(ui, p, pr, name, color);
-        cx += pill_w;
-    } else if let Some(l) = label {
-        let max = rect.right() - 10.0 - 13.0 - 6.0 - cx;
-        let g = w::trunc(ui, l, font(size::SM, 500), k.text_primary, max);
-        w::put_left(p, &g, cx, cy, k.text_primary);
-        cx += g.size().x;
-    }
-    w::icon(p, pos2(cx + 6.0 + 6.5, cy), 13.0, Icon::ChevronDown, k.text_tertiary);
+    let fg = if let Some((_, color)) = pill {
+        let (fg, bg, rg) = w::pill_colors(color);
+        // Hover deepens the tint a little.
+        let bg = super::theme::lerp(bg, super::theme::with_alpha(color, if super::theme::dark() { 0.36 } else { 0.20 }), h);
+        w::fill(p, rect, 8.0, bg);
+        w::ring(p, rect, 8.0, 1.0, rg);
+        fg
+    } else {
+        w::fill(p, rect, 8.0, super::theme::lerp(k.control_bg, k.control_bg_hover, h));
+        w::ring(p, rect, 8.0, 1.0, k.control_border);
+        w::top_line(p, rect, 8.0, k.highlight_top);
+        k.text_primary
+    };
+    let cx = rect.left() + 10.0;
+    let max = rect.right() - 10.0 - 13.0 - 6.0 - cx;
+    let g = w::trunc(ui, text, lf, fg, max);
+    w::put_left(p, &g, cx, cy, fg);
+    let chev = if pill.is_some() { fg } else { k.text_tertiary };
+    w::icon(p, pos2(cx + g.size().x + 6.0 + 6.5, cy), 13.0, Icon::ChevronDown, chev);
     (resp, rect)
 }
 
@@ -170,6 +174,8 @@ impl App {
         );
         let sort_open = self.menu.is_some_and(|m| m.0 == Menu::Sort);
         let (so, sorect) = filter_btn(ui, Id::unique("filter-sort"), srect.right() + 6.0, fcy, Some(self.sort.label()), None, sort_open);
+        self.shop_btn_rect = srect;
+        self.sort_btn_rect = sorect;
         let now = ctx.input(|i| i.time);
         if sr.clicked() {
             self.menu = if shop_open { None } else { Some((Menu::Shop, now)) };

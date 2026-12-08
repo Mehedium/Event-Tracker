@@ -6,6 +6,7 @@
 //! back through the one channel drained at the top of each frame.
 
 pub mod data;
+mod datetime;
 mod dialogs;
 mod icons;
 mod overlay;
@@ -14,6 +15,7 @@ mod portal_ui;
 mod sales;
 mod settings_dlg;
 mod shoplist;
+mod shots;
 mod table;
 pub mod theme;
 mod topbar;
@@ -79,18 +81,24 @@ pub enum Page {
 struct Life {
     since: f64,
     closing: bool,
+    /// When it opened (kept while closing): names its layer, so each opening stacks on top.
+    opened: f64,
 }
 
 impl Life {
     fn open(now: f64) -> Life {
-        Life { since: now, closing: false }
+        Life { since: now, closing: false, opened: now }
+    }
+    fn close(&self, now: f64) -> Life {
+        Life { since: now, closing: true, opened: self.opened }
     }
     fn phase(&self, now: f64, dur: f64) -> Phase {
         let p = ((now - self.since) / dur).clamp(0.0, 1.0) as f32;
+        let layer = self.opened.to_bits();
         if self.closing {
-            Phase { t: 1.0 - p, closing: true }
+            Phase { t: 1.0 - p, closing: true, layer }
         } else {
-            Phase { t: p, closing: false }
+            Phase { t: p, closing: false, layer }
         }
     }
     fn done(&self, now: f64, dur: f64) -> bool {
@@ -102,6 +110,10 @@ pub enum ConfirmRun {
     DeleteEvents(Vec<i64>),
     DeleteShop { id: i64, name: String, had: i64 },
     Move { id: i64, shop: String },
+    /// Warranty log: delete an item.
+    DeleteProduct { id: String, label: String },
+    /// Warranty log: switch an item straight between Sold and Returned.
+    SwitchStatus { id: String, status: &'static str, prev: String, label: String },
 }
 
 struct Confirm {
@@ -227,6 +239,10 @@ pub struct App {
     conflict: Option<portal_ui::ConflictUi>,
     same_day: Option<portal_ui::SameDayUi>,
     was_focused: bool,
+    /// Where the top bar's filter buttons were last drawn (menus anchor there).
+    shop_btn_rect: egui::Rect,
+    sort_btn_rect: egui::Rect,
+    shots: Option<shots::Runner>,
 }
 
 impl App {
@@ -296,6 +312,9 @@ impl App {
             conflict: None,
             same_day: None,
             was_focused: true,
+            shop_btn_rect: egui::Rect::NOTHING,
+            sort_btn_rect: egui::Rect::NOTHING,
+            shots: shots::Runner::from_env(),
         }
     }
 
@@ -489,7 +508,7 @@ impl App {
             Then::Delete { n } => {
                 self.checked.clear();
                 let title = if n == 1 { "Deleted".to_string() } else { format!("{n} deleted") };
-                self.toast(ctx, title, ToastOpts { body: Some("Kept in History for 60 days".into()), ..Default::default() });
+                self.toast(ctx, title, ToastOpts { kind: ToastKind::Delete, body: Some("Kept in History for 60 days".into()), ..Default::default() });
             }
             Then::AddEvent => {
                 self.new_entry.saving = false;
@@ -509,7 +528,7 @@ impl App {
                 self.entry.editing = None;
                 self.entry.focus_add = true;
             }
-            Then::DeleteEntry { index } => self.toast(ctx, format!("Update {} deleted", index + 1), ToastOpts::default()),
+            Then::DeleteEntry { index } => self.toast(ctx, format!("Update {} deleted", index + 1), ToastOpts { kind: ToastKind::Delete, ..Default::default() }),
             Then::ChangeShop | Then::Undo => {}
             Then::AddShop => {
                 self.shops_ui.name.clear();
@@ -522,7 +541,7 @@ impl App {
             }
             Then::DeleteShop { name, had } => {
                 let body = (had > 0).then(|| "Its entries are kept in History for 60 days".to_string());
-                self.toast(ctx, format!("{name} deleted"), ToastOpts { body, ..Default::default() });
+                self.toast(ctx, format!("{name} deleted"), ToastOpts { kind: ToastKind::Delete, body, ..Default::default() });
             }
             Then::History => {
                 if let Out::History(v) = out {
@@ -592,13 +611,15 @@ impl App {
             }
             ConfirmRun::DeleteShop { id, name, had } => self.run(Op::DeleteShop { id }, Then::DeleteShop { name, had }),
             ConfirmRun::Move { id, shop } => self.run(Op::ChangeShop { id, shop }, Then::ChangeShop),
+            ConfirmRun::DeleteProduct { id, label } => self.wl_delete(id, label),
+            ConfirmRun::SwitchStatus { id, status, prev, label } => self.wl_set_status(id, status, prev, label),
         }
     }
 
     fn close_confirm(&mut self, ctx: &Context) {
         if let Some(c) = &mut self.confirm {
             if !c.life.closing {
-                c.life = Life { since: Self::now(ctx), closing: true };
+                c.life = c.life.close(Self::now(ctx));
             }
         }
     }
@@ -656,7 +677,7 @@ impl App {
     fn close_dialog(&mut self, ctx: &Context) {
         if let Some((_, life)) = &mut self.dialog {
             if !life.closing {
-                *life = Life { since: Self::now(ctx), closing: true };
+                *life = life.close(Self::now(ctx));
                 ctx.memory_mut(|m| {
                     if let Some(f) = m.focused() {
                         m.surrender_focus(f);
@@ -679,7 +700,7 @@ impl App {
     }
 
     fn portal_on(&self) -> bool {
-        self.settings.portal.enabled && self.settings.portal.configured()
+        crate::portal::demo::on() || (self.settings.portal.enabled && self.settings.portal.configured())
     }
 
     fn set_page(&mut self, ctx: &Context, p: Page) {
@@ -901,6 +922,10 @@ impl eframe::App for App {
             }
         }
         self.was_focused = focused;
+        if let Some(mut r) = self.shots.take() {
+            r.tick(self, ctx);
+            self.shots = Some(r);
+        }
         self.track_window(ctx);
     }
 

@@ -15,6 +15,10 @@ pub struct Phase {
     /// 0 → 1 while opening; 1 → 0 while closing.
     pub t: f32,
     pub closing: bool,
+    /// Salts the layer id. egui keeps layers that all ask to be on top in the order they were
+    /// first made, so a layer id reused from earlier (the confirm) would stay under a dialog
+    /// opened after it. A new id per opening always lands on top.
+    pub layer: u64,
 }
 
 pub struct ModalOut {
@@ -43,12 +47,13 @@ pub fn modal<R>(
 ) -> ModalOut {
     let screen = ctx.content_rect();
     let k = t();
-    let Phase { t: raw, closing } = spec.phase;
+    let Phase { t: raw, closing, layer } = spec.phase;
     let e = ease_out(raw);
     let mut close = false;
+    let area_id = spec.id.with(("layer", layer));
 
     // Scrim: fades over 160 ms; a press on it closes the dialog.
-    let scrim_id = spec.id.with("scrim");
+    let scrim_id = area_id.with("scrim");
     let scrim_a = (raw * 0.22 / 0.16).min(1.0);
     let scrim = Area::new(scrim_id).order(Order::Foreground).fixed_pos(screen.min).interactable(!closing).constrain(false).show(ctx, |ui| {
         let r = ui.allocate_rect(screen, Sense::click());
@@ -62,7 +67,7 @@ pub fn modal<R>(
 
     let max_h = screen.height() - 48.0;
     let width = spec.width.min(screen.width() - 48.0);
-    let area = Area::new(spec.id)
+    let area = Area::new(area_id)
         .order(Order::Foreground)
         .pivot(Align2::CENTER_CENTER)
         .fixed_pos(screen.center())
@@ -216,6 +221,8 @@ pub fn popover<R>(ctx: &Context, id: Id, anchor: Rect, width: f32, opened_at: f6
         ctx.request_repaint();
     }
     let e = ease_out(raw);
+    // A fresh layer per opening, so it stacks above a dialog opened after an earlier popover.
+    let id = id.with(("layer", opened_at.to_bits()));
     let prev = ctx.memory(|m| m.area_rect(id));
     let h = prev.map_or(0.0, |r| r.height());
     let mut y = anchor.bottom() + 4.0;
@@ -249,7 +256,7 @@ pub fn popover<R>(ctx: &Context, id: Id, anchor: Rect, width: f32, opened_at: f6
     let rect = area.response.rect;
     let dismiss = ctx.input(|i| {
         let pressed_outside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p) && !anchor.contains(p));
-        pressed_outside || !i.focused
+        pressed_outside || (!i.focused && !super::shots::active())
     });
     PopOut { inner: area.inner, dismiss: dismiss && now - opened_at > 0.05 }
 }
@@ -258,9 +265,13 @@ pub fn popover<R>(ctx: &Context, id: Id, anchor: Rect, width: f32, opened_at: f6
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ToastKind {
+    /// Neutral: plain glass.
     Info,
+    /// Done / affirmative: green tint.
     Success,
     Error,
+    /// Something was deleted: red tint, trash icon.
+    Delete,
 }
 
 #[derive(Clone, Debug)]
@@ -386,18 +397,34 @@ impl Toasts {
             let pos = pos2(screen.right() - 16.0 - width + dx, y + dy);
             let rect = Rect::from_min_size(pos, vec2(width, height));
             let mut hovered = false;
-            let area = Area::new(tid).order(Order::Foreground).fixed_pos(pos).interactable(x.exiting.is_none()).constrain(false).show(ctx, |ui| {
+            // Above every dialog, whenever it opened.
+            let area = Area::new(tid).order(Order::Tooltip).fixed_pos(pos).interactable(x.exiting.is_none()).constrain(false).show(ctx, |ui| {
                 ui.multiply_opacity(opacity);
                 let s = 0.98 + 0.02 * enter;
                 let _ = s;
                 let (r, resp) = ui.allocate_exact_size(rect.size(), Sense::hover());
                 hovered = resp.contains_pointer();
                 paint::glass(ui.painter(), r, 12.0, Glass::Toast, 1.0);
+                // Tint by kind: the colour fades from the icon side across the toast.
+                let tint = match x.kind {
+                    ToastKind::Success => Some(k.success),
+                    ToastKind::Error | ToastKind::Delete => Some(k.danger),
+                    ToastKind::Info => None,
+                };
+                if let Some(c) = tint {
+                    let (a0, a1) = if dark() { (0.24, 0.05) } else { (0.15, 0.03) };
+                    let (l, wd) = (r.left(), r.width().max(1.0));
+                    paint::rounded_mesh(ui.painter(), r, 12.0, &|q| {
+                        let u = ((q.x - l) / wd).clamp(0.0, 1.0);
+                        super::theme::with_alpha(c, a0 + (a1 - a0) * u)
+                    });
+                }
                 let p = ui.painter();
                 let mut cx = r.left() + 12.0;
                 match x.kind {
                     ToastKind::Success => w::icon(p, pos2(cx + 8.0, r.center().y), 16.0, Icon::Check, k.success),
                     ToastKind::Error => w::icon(p, pos2(cx + 8.0, r.center().y), 16.0, Icon::X, k.danger),
+                    ToastKind::Delete => w::icon(p, pos2(cx + 8.0, r.center().y), 16.0, Icon::Trash, k.danger),
                     ToastKind::Info => {}
                 }
                 cx += icon_w + 12.0;
@@ -507,7 +534,7 @@ impl TipHost {
         }
         let k = t();
         let screen = ctx.content_rect();
-        let layer = LayerId::new(Order::Tooltip, Id::unique("tooltip"));
+        let layer = LayerId::new(Order::Debug, Id::unique("tooltip"));
         let mut p = ctx.layer_painter(layer);
         p.set_opacity(a);
         let g = ctx.fonts_mut(|f| {

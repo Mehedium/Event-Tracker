@@ -12,8 +12,16 @@ use super::theme::{self, over, rgba, t};
 
 /// Outline of a rounded rect, clockwise from the top-left arc.
 fn outline(rect: Rect, r: f32) -> Vec<Pos2> {
+    outline_segs(rect, r, arc_segs(r))
+}
+
+fn arc_segs(r: f32) -> usize {
+    ((r * 0.75).ceil() as usize).clamp(2, 12)
+}
+
+/// Same, with a fixed number of segments per corner (rings need both edges to match point for point).
+fn outline_segs(rect: Rect, r: f32, segs: usize) -> Vec<Pos2> {
     let r = r.min(rect.width() / 2.0).min(rect.height() / 2.0).max(0.0);
-    let segs = ((r * 0.75).ceil() as usize).clamp(2, 12);
     let mut pts = Vec::with_capacity(4 * (segs + 1));
     let corners = [
         (pos2(rect.left() + r, rect.top() + r), std::f32::consts::PI),
@@ -68,8 +76,10 @@ pub fn rounded_mesh_shape(ppp: f32, rect: Rect, r: f32, color_at: &dyn Fn(Pos2) 
 /// A 1 px ring just inside a rounded rect whose colour varies with position (the glass rim).
 pub fn rounded_ring_shape(ppp: f32, rect: Rect, r: f32, color_at: &dyn Fn(Pos2) -> Color32) -> Shape {
     let px = 1.0 / ppp;
-    let outer = outline(rect, r);
-    let inner = outline(rect.shrink(1.0), (r - 1.0).max(0.0));
+    // Both edges need the same point count, or the ring twists: thick in places, gone in others.
+    let segs = arc_segs(r);
+    let outer = outline_segs(rect, r, segs);
+    let inner = outline_segs(rect.shrink(1.0), (r - 1.0).max(0.0), segs);
     let n = outer.len().min(inner.len());
     let mut m = Mesh::default();
     for i in 0..n {
@@ -340,7 +350,7 @@ pub fn glass_shapes(ppp: f32, rect: Rect, r: f32, kind: Glass, opacity: f32) -> 
     out.push(rounded_ring_shape(ppp, rect, r, &|p: Pos2| {
         let y = ((p.y - top) / h).clamp(0.0, 1.0);
         let c = if dark {
-            let stops = [(0.0, 0.30), (0.22, 0.09), (0.55, 0.03), (0.85, 0.08), (1.0, 0.14)];
+            let stops = [(0.0, 0.18), (0.25, 0.10), (0.55, 0.07), (0.85, 0.08), (1.0, 0.10)];
             rgba(255, 255, 255, piecewise(&stops, y))
         } else if y < 0.6 {
             let stops = [(0.0, 0.95), (0.25, 0.55), (0.6, 0.25)];

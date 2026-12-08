@@ -1,11 +1,14 @@
 //! Warranty log (the web portal's `product_tracker`): search, shop filter (with the portal's
-//! alias map), status filter, add, edit, Sold/Returned toggles and delete. Status changes and
-//! deletes show at once and offer Undo; the write goes out behind them.
+//! alias map), status filter, add, edit, Sold/Returned toggles and delete. Deletes and a
+//! straight Sold ↔ Returned switch ask first. Status changes and deletes then show at once
+//! and offer Undo; the write goes out behind them.
 
 use std::collections::{HashMap, HashSet};
 
+use chrono::{Datelike, Timelike};
 use egui::{pos2, vec2, Align, Context, Id, Key, Layout, Rect, Sense, Stroke, Ui};
 
+use super::datetime;
 use super::dialogs::{field_error, field_label, PALETTE};
 use super::icons::Icon;
 use super::overlay::{self, ModalSpec, Phase};
@@ -37,12 +40,17 @@ pub struct Editor {
     pub desc: String,
     pub sn: String,
     pub note: String,
-    pub when: String,
+    pub when: chrono::NaiveDateTime,
     pub list: ShopList,
     pub focus_list: bool,
     pub focus_desc: bool,
     pub missing_desc: bool,
-    pub bad_when: bool,
+    /// The open date (true) or time (false) picker: opened at, anchor.
+    pub picker: Option<(bool, f64, Rect)>,
+    /// First of the month the calendar shows.
+    pub cal_month: chrono::NaiveDate,
+    /// Screenshot runs: open the date (true) or time picker once the fields are laid out.
+    pub shots_picker: Option<bool>,
 }
 
 #[derive(Default)]
@@ -69,7 +77,7 @@ pub struct WarrantyUi {
 impl WarrantyUi {
     /// Closes an open filter menu; whether one was open.
     pub fn close_menu(&mut self) -> bool {
-        self.menu.take().is_some()
+        self.menu.take().is_some() || self.ed.picker.take().is_some()
     }
 }
 
@@ -187,7 +195,8 @@ impl App {
         let width = panel.width() - 24.0;
         let fixed = [64.0, 104.0, 132.0, 0.0, 0.0, 180.0, 72.0];
         let rest = (width - fixed.iter().sum::<f32>()).max(120.0);
-        let wd = [64.0, 104.0, 132.0, rest * 0.58, rest * 0.42, 180.0, 72.0];
+        let serial_w = (rest * 0.36).clamp(96.0, 240.0);
+        let wd = [64.0, 104.0, 132.0, rest - serial_w, serial_w, 180.0, 72.0];
         let mut x = [left; 8];
         for i in 0..7 {
             x[i + 1] = x[i] + wd[i];
@@ -197,7 +206,7 @@ impl App {
         let p = ui.painter().clone();
         p.hline(head.left()..=head.right(), head.bottom() - 0.5, Stroke::new(1.0, k.divider));
         let hf = font(size::XS, 600);
-        for (i, (label, center)) in [("#", true), ("Date", true), ("Shop", true), ("Item", false), ("Note", false), ("Status", true)].iter().enumerate() {
+        for (i, (label, center)) in [("#", true), ("Date", true), ("Shop", true), ("Item", false), ("Serial", false), ("Status", true)].iter().enumerate() {
             let c = cell(i, head.top(), HEAD_H);
             let g = w::text(ui, label, hf.clone(), k.text_tertiary);
             if *center {
@@ -346,45 +355,51 @@ impl App {
                     pt.galley(pos2((cx - gd.size().x / 2.0).round(), (cy - 15.0).round()), gd, k.text_primary);
                     pt.galley(pos2((cx - gt.size().x / 2.0).round(), (cy + 1.5).round()), gt, k.text_tertiary);
                 }
-                // Shop pill.
+                // Shop pill, the same width on every row.
                 if !pr.shop.trim().is_empty() {
-                    let pw = w::pill_width(ui, pr.shop.trim()).min(c(2).width() - 16.0);
+                    let pw = c(2).width() - 16.0;
                     let r = Rect::from_center_size(pos2(c(2).center().x, cy), vec2(pw, 22.0));
                     w::shop_pill_at(ui, &pt, r, pr.shop.trim(), shop_color(&pr.shop));
-                    if pw < w::pill_width(ui, pr.shop.trim()) {
+                    if w::pill_width(ui, pr.shop.trim()) > pw {
                         let tip = ui.interact(r, Id::unique(("wl-pill", &pr.id)), Sense::hover());
                         w::tip(&tip, pr.shop.trim(), None);
                     }
                 }
-                // Item over serial.
+                // Item over its note.
                 let ic = c(3);
+                let note = crate::format::one_line(pr.note.trim());
                 let gdsc = w::trunc(ui, &pr.desc, font(size::BASE, 500), k.text_primary, ic.width() - 16.0);
-                let desc_cut = gdsc.elided;
-                if pr.sn.trim().is_empty() {
+                let mut cut = gdsc.elided;
+                if note.is_empty() {
                     w::put_left(&pt, &gdsc, ic.left() + 8.0, cy, k.text_primary);
                 } else {
                     pt.galley(pos2(ic.left() + 8.0, (cy - 16.0).round()), gdsc, k.text_primary);
-                    let gsn = w::trunc(ui, pr.sn.trim(), mono(size::XS), k.text_tertiary, ic.width() - 16.0);
-                    pt.galley(pos2(ic.left() + 8.0, (cy + 1.5).round()), gsn, k.text_tertiary);
+                    let gn = w::trunc(ui, &note, font(size::XS, 400), k.text_tertiary, ic.width() - 16.0);
+                    cut |= gn.elided || pr.note.trim().contains('\n');
+                    pt.galley(pos2(ic.left() + 8.0, (cy + 1.5).round()), gn, k.text_tertiary);
                 }
-                let it = ui.interact(ic, Id::unique(("wl-item", &pr.id)), Sense::hover());
-                if desc_cut {
-                    w::tip(&it, &pr.desc, None);
+                if cut {
+                    let it = ui.interact(ic, Id::unique(("wl-item", &pr.id)), Sense::hover());
+                    let full = if pr.note.trim().is_empty() { pr.desc.clone() } else { format!("{}\n{}", pr.desc.trim(), pr.note.trim()) };
+                    w::tip(&it, &full, None);
                 }
-                // Note.
-                let nc = c(4);
-                if !pr.note.trim().is_empty() {
-                    let g = w::trunc(ui, &crate::format::one_line(&pr.note), font(size::SM, 400), k.text_secondary, nc.width() - 16.0);
-                    w::put_left(&pt, &g, nc.left() + 8.0, cy, k.text_secondary);
-                    if g.elided || pr.note.trim().contains('\n') {
-                        let nt = ui.interact(nc, Id::unique(("wl-note", &pr.id)), Sense::hover());
-                        w::tip(&nt, pr.note.trim(), None);
+                // Serial.
+                let sc = c(4);
+                if !pr.sn.trim().is_empty() {
+                    let g = w::trunc(ui, pr.sn.trim(), mono(size::SM), k.text_secondary, sc.width() - 16.0);
+                    w::put_left(&pt, &g, sc.left() + 8.0, cy, k.text_secondary);
+                    if g.elided {
+                        let st = ui.interact(sc, Id::unique(("wl-sn", &pr.id)), Sense::hover());
+                        w::tip(&st, pr.sn.trim(), None);
                     }
                 }
                 // Status toggles: the active one is filled; pressing it again unmarks.
                 let st = this.effective_status(pr);
                 let sc = c(5);
-                let (b1, b2) = (Btn::new("Sold").sm().kind(if st == "sold" { Kind::Done } else { Kind::Ghost }), Btn::new("Returned").sm().kind(if st == "returned" { Kind::Danger } else { Kind::Ghost }));
+                let (b1, b2) = (
+                    Btn::new("Sold").sm().kind(if st == "sold" { Kind::Tint(k.success) } else { Kind::Ghost }),
+                    Btn::new("Returned").sm().kind(if st == "returned" { Kind::Tint(k.danger) } else { Kind::Ghost }),
+                );
                 let (w1, w2) = (b1.measure(ui), b2.measure(ui));
                 let x0 = sc.center().x - (w1 + 4.0 + w2) / 2.0;
                 let r1 = b1.id(("wl-sold", &pr.id)).show_at(ui, Rect::from_min_size(pos2(x0, cy - 13.0), vec2(w1, 26.0)));
@@ -419,19 +434,35 @@ impl App {
                 Act::Edit(p) => self.open_product(&ctx, Some(&p)),
                 Act::Status(p, st) => {
                     let prev = self.effective_status(&p).to_string();
-                    self.wl.overrides.insert(p.id.clone(), st.to_string());
-                    self.pwrite(PWrite::SetStatus { id: p.id.clone(), status: st.into() }, PThen::Status { id: p.id.clone(), prev, label: format!("#{}", p.track_num) });
+                    let label = format!("#{}", p.track_num);
+                    if matches!((prev.as_str(), st), ("sold", "returned") | ("returned", "sold")) {
+                        let title = if st == "sold" { format!("Mark {label} as sold instead of returned?") } else { format!("Mark {label} as returned instead of sold?") };
+                        let btn = if st == "sold" { "Mark sold" } else { "Mark returned" };
+                        self.ask(&ctx, title, btn, st == "returned", super::ConfirmRun::SwitchStatus { id: p.id.clone(), status: st, prev, label });
+                    } else {
+                        self.wl_set_status(p.id.clone(), st, prev, label);
+                    }
                 }
                 Act::Delete(p) => {
-                    self.wl.hidden.insert(p.id.clone());
-                    if self.wl.highlighted.as_deref() == Some(p.id.as_str()) {
-                        self.wl.highlighted = None;
-                    }
-                    self.pwrite(PWrite::DeleteProduct { id: p.id.clone() }, PThen::DeleteProduct { label: format!("#{}", p.track_num) });
+                    let label = format!("#{}", p.track_num);
+                    self.ask(&ctx, format!("Delete {label}?"), "Delete", true, super::ConfirmRun::DeleteProduct { id: p.id.clone(), label });
                 }
             }
         }
         self.wl_menus(&ctx);
+    }
+
+    pub(super) fn wl_set_status(&mut self, id: String, status: &'static str, prev: String, label: String) {
+        self.wl.overrides.insert(id.clone(), status.to_string());
+        self.pwrite(PWrite::SetStatus { id: id.clone(), status: status.into() }, PThen::Status { id, status: status.into(), prev, label });
+    }
+
+    pub(super) fn wl_delete(&mut self, id: String, label: String) {
+        self.wl.hidden.insert(id.clone());
+        if self.wl.highlighted.as_deref() == Some(id.as_str()) {
+            self.wl.highlighted = None;
+        }
+        self.pwrite(PWrite::DeleteProduct { id }, PThen::DeleteProduct { label });
     }
 
     fn wl_menus(&mut self, ctx: &Context) {
@@ -488,11 +519,8 @@ impl App {
             Some(p) => {
                 let when = chrono::NaiveDate::parse_from_str(&p.date_iso, "%Y-%m-%d")
                     .ok()
-                    .map(|d| {
-                        let t = chrono::NaiveTime::parse_from_str(&p.time_label, "%I:%M %p").unwrap_or_default();
-                        d.and_time(t).format("%Y-%m-%d %H:%M").to_string()
-                    })
-                    .unwrap_or_else(|| now.format("%Y-%m-%d %H:%M").to_string());
+                    .map(|d| d.and_time(chrono::NaiveTime::parse_from_str(&p.time_label, "%I:%M %p").unwrap_or_default()))
+                    .unwrap_or(now);
                 Editor {
                     id: Some(p.id.clone()),
                     track: Some(p.track_num),
@@ -506,8 +534,9 @@ impl App {
                     ..Default::default()
                 }
             }
-            None => Editor { when: now.format("%Y-%m-%d %H:%M").to_string(), focus_list: true, ..Default::default() },
+            None => Editor { when: now.with_second(0).unwrap_or(now).with_nanosecond(0).unwrap_or(now), focus_list: true, ..Default::default() },
         };
+        self.wl.ed.cal_month = self.wl.ed.when.date().with_day(1).unwrap_or(self.wl.ed.when.date());
         self.wl.saving = false;
         // Editing starts from the newest copy.
         if p.is_some() {
@@ -591,21 +620,35 @@ impl App {
                 if ed.missing_desc {
                     field_error(ui, "Write the item first");
                 }
+                field_label(ui, "Serial");
+                let (r, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+                enter |= Input::new(Id::unique("wl-ed-sn"), &mut ed.sn).show_at(ui, r).enter;
+                // Date and time pickers side by side.
                 let half = (width - 12.0) / 2.0;
                 let (r, _) = ui.allocate_exact_size(vec2(width, 16.0), Sense::hover());
-                let g1 = w::text(ui, "Serial", font(size::SM, 500), k.text_secondary);
+                let g1 = w::text(ui, "Date", font(size::SM, 500), k.text_secondary);
                 ui.painter().galley(r.min, g1, k.text_secondary);
-                let g2 = w::text(ui, "Date & time", font(size::SM, 500), k.text_secondary);
+                let g2 = w::text(ui, "Time", font(size::SM, 500), k.text_secondary);
                 ui.painter().galley(pos2(r.left() + half + 12.0, r.top()), g2, k.text_secondary);
                 let (r, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
-                enter |= Input::new(Id::unique("wl-ed-sn"), &mut ed.sn).show_at(ui, Rect::from_min_size(r.min, vec2(half, 30.0))).enter;
-                let o = Input::new(Id::unique("wl-ed-when"), &mut ed.when).placeholder("2026-12-07 15:05").invalid(ed.bad_when).show_at(ui, Rect::from_min_size(pos2(r.left() + half + 12.0, r.top()), vec2(half, 30.0)));
-                if o.changed {
-                    ed.bad_when = false;
+                let dr = Rect::from_min_size(r.min, vec2(half, 30.0));
+                let tr = Rect::from_min_max(pos2(r.left() + half + 12.0, r.top()), r.max);
+                let now = ui.input(|i| i.time);
+                let date_open = ed.picker.is_some_and(|p| p.0);
+                let time_open = ed.picker.is_some_and(|p| !p.0);
+                let dresp = datetime::field(ui, Id::unique("wl-ed-date"), dr, Icon::Calendar, &datetime::date_label(ed.when.date()), date_open);
+                w::tip(&dresp, "Date", None);
+                if dresp.clicked() {
+                    ed.picker = if date_open { None } else { Some((true, now, dr)) };
+                    ed.cal_month = ed.when.date().with_day(1).unwrap_or(ed.when.date());
                 }
-                enter |= o.enter;
-                if ed.bad_when {
-                    field_error(ui, "Use YYYY-MM-DD HH:MM");
+                if let Some(d) = ed.shots_picker.take() {
+                    ed.picker = Some((d, now, if d { dr } else { tr }));
+                }
+                let tresp = datetime::field(ui, Id::unique("wl-ed-time"), tr, Icon::Clock, &datetime::time_label(ed.when.time()), time_open);
+                w::tip(&tresp, "Time", None);
+                if tresp.clicked() {
+                    ed.picker = if time_open { None } else { Some((false, now, tr)) };
                 }
                 field_label(ui, "Note");
                 let (r, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
@@ -616,7 +659,32 @@ impl App {
             },
             Some(&mut footer),
         );
-        if save.get() && !self.wl.saving {
+        // The open picker, above the dialog.
+        if let Some((is_date, at, anchor)) = self.wl.ed.picker {
+            let today = crate::portal::shop_now().date();
+            let ed = &mut self.wl.ed;
+            if is_date {
+                let (sel, mut month) = (ed.when.date(), ed.cal_month);
+                let pop = overlay::popover(ctx, Id::unique("pop-wl-date"), anchor, 7.0 * 34.0 + 10.0, at, |ui| datetime::calendar(ui, Id::unique("wl-cal"), &mut month, sel, today));
+                ed.cal_month = month;
+                if let Some(d) = pop.inner {
+                    ed.when = d.and_time(ed.when.time());
+                    ed.picker = None;
+                } else if pop.dismiss {
+                    ed.picker = None;
+                }
+            } else {
+                let first = ctx.input(|i| i.time) - at < 0.05;
+                let cur = ed.when.time();
+                let pop = overlay::popover(ctx, Id::unique("pop-wl-time"), anchor, 3.0 * 56.0 + 8.0 + 10.0, at, |ui| datetime::clock(ui, Id::unique("wl-clock"), cur, first));
+                if let Some(t) = pop.inner {
+                    ed.when = ed.when.date().and_time(t);
+                } else if pop.dismiss {
+                    ed.picker = None;
+                }
+            }
+        }
+        if save.get() && !self.wl.saving && self.wl.ed.picker.is_none() {
             self.save_product();
         }
         out.close || cancel.get()
@@ -626,15 +694,11 @@ impl App {
         let ed = &mut self.wl.ed;
         let Some(shop) = ed.shop.clone() else { return };
         ed.missing_desc = ed.desc.trim().is_empty();
-        let when = chrono::NaiveDateTime::parse_from_str(ed.when.trim(), "%Y-%m-%d %H:%M").ok();
-        ed.bad_when = when.is_none();
         if ed.missing_desc {
             ed.focus_desc = true;
-        }
-        if ed.missing_desc || ed.bad_when {
             return;
         }
-        let when = when.unwrap_or_default().format("%Y-%m-%dT%H:%M").to_string();
+        let when = ed.when.format("%Y-%m-%dT%H:%M").to_string();
         let (desc, sn, note) = (ed.desc.trim().to_string(), ed.sn.trim().to_string(), ed.note.trim().to_string());
         let (w, edit) = match ed.id.clone() {
             Some(id) => (PWrite::UpdateProduct { id, base: ed.base.clone(), shop, desc, sn, note, when }, true),
