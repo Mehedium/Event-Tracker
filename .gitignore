@@ -25,3 +25,8 @@ release/
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# Local working notes: never commit
+BUGS.md
+HANDOVER.md
+PARITY.md

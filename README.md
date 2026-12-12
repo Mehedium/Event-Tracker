@@ -71,20 +71,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test                                  # database and updater tests
 ```
 
-The tests run the database layer against copies of real `tracker.db` files in `app/tests/fixtures/`.
+The tests run the database layer against old-format sample databases in `app/tests/fixtures/`.
 `PMCET_LEGACY_DB` points them at another copy. Set `PMCET_DATA_DIR` to run the app on a scratch database.
-
-`PARITY.md` lists every behaviour of v2.0.0 the pure-Rust build keeps, and the few differences.
-
-## Firestore portal (optional, hidden)
-
-A generic module (`app/src/portal/`) adds two pages, **Add sale** and **Warranty log**, that read and write a Firestore project over its REST API. Nothing project-specific is compiled in, and the module stays hidden unless it is turned on:
-
-1. Settings → click the version number five times. A "Firestore portal" section appears.
-2. Enter the project ID, the web API key, and a Google OAuth client of type **Desktop app** from the same Google Cloud project (client ID and secret).
-3. Turn on "Firestore portal pages" and **Sign in with Google**. The browser opens once; the sign-in is saved in Windows Credential Manager.
-
-It expects the collections `sales`, `product_tracker`, `shops` and `audit_log`, and the account must be allowed by the project's security rules. A local copy is kept in `portal_cache.db` beside `tracker.db` (never inside it).
 
 ## License
 
