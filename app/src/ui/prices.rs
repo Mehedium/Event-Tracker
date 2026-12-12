@@ -333,12 +333,29 @@ impl App {
 
     /// Indexes into `pm.prices` after search, filters and sort.
     fn pl_view(&self) -> Vec<usize> {
-        let words: Vec<String> = self.pl.q.to_lowercase().split_whitespace().map(str::to_owned).collect();
-        let eq = |a: &str, b: &Option<String>| b.as_deref().is_none_or(|b| a.eq_ignore_ascii_case(b));
+        // A search looks through every price, whatever brand or type is picked. A word that is a
+        // number ("12,500", "৳12500") also matches the price as it stands now.
+        let words: Vec<(String, Option<String>)> = self
+            .pl
+            .q
+            .to_lowercase()
+            .split_whitespace()
+            .map(|w| {
+                let digits: String = w.chars().filter(|c| !matches!(c, ',' | '৳' | '.')).collect();
+                let num = (!digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())).then_some(digits);
+                (w.to_owned(), num)
+            })
+            .collect();
+        let searching = !words.is_empty();
+        let eq = |a: &str, b: &Option<String>| searching || b.as_deref().is_none_or(|b| a.eq_ignore_ascii_case(b));
         let mut v: Vec<usize> = (0..self.pm.prices.len())
             .filter(|&i| {
                 let p = &self.pm.prices[i];
-                !self.pl.hidden.contains(&p.id) && words.iter().all(|w| p.hay.contains(w.as_str())) && eq(&p.brand, &self.pl.brand) && eq(&p.typ, &self.pl.typ)
+                let price = self.pl_price(p).to_string();
+                !self.pl.hidden.contains(&p.id)
+                    && words.iter().all(|(w, num)| p.hay.contains(w.as_str()) || num.as_ref().is_some_and(|n| price.contains(n.as_str()) || p.hay.contains(n.as_str())))
+                    && eq(&p.brand, &self.pl.brand)
+                    && eq(&p.typ, &self.pl.typ)
             })
             .collect();
         let pr = |i: &usize| self.pl_price(&self.pm.prices[*i]);
@@ -439,8 +456,14 @@ impl App {
         let (fx, fcy) = if narrow { (panel.left() + 12.0, cy + 38.0) } else { (sr.right() + 8.0, cy) };
         let open_m = |m: PlMenu| self.pl.menu.is_some_and(|x| x.0 == m);
         let (brand_open, type_open, sort_open) = (open_m(PlMenu::Brand), open_m(PlMenu::Type), open_m(PlMenu::Sort));
-        let (b_resp, b_rect) = super::topbar::filter_btn(ui, Id::unique("pl-brand"), fx, fcy, Some(self.pl.brand.as_deref().unwrap_or("All brands")), None, brand_open);
-        let (t_resp, t_rect) = super::topbar::filter_btn(ui, Id::unique("pl-type"), b_rect.right() + 6.0, fcy, Some(self.pl.typ.as_deref().unwrap_or("All types")), None, type_open);
+        // A picked brand or type (while no search overrides it) fills its button in the accent,
+        // so the group on screen reads at a glance.
+        let free = self.pl.q.trim().is_empty();
+        let accent = t().accent_solid;
+        let b_pill = self.pl.brand.as_deref().filter(|_| free).map(|n| (n, accent));
+        let t_pill = self.pl.typ.as_deref().filter(|_| free).map(|n| (n, accent));
+        let (b_resp, b_rect) = super::topbar::filter_btn(ui, Id::unique("pl-brand"), fx, fcy, Some(self.pl.brand.as_deref().unwrap_or("All brands")), b_pill, brand_open);
+        let (t_resp, t_rect) = super::topbar::filter_btn(ui, Id::unique("pl-type"), b_rect.right() + 6.0, fcy, Some(self.pl.typ.as_deref().unwrap_or("All types")), t_pill, type_open);
         let (s_resp, s_rect) = super::topbar::filter_btn(ui, Id::unique("pl-sort"), t_rect.right() + 6.0, fcy, Some(SORTS[self.pl.sort]), None, sort_open);
         if b_resp.clicked() {
             self.pl.menu = if brand_open { None } else { Some((PlMenu::Brand, now, b_rect)) };
@@ -504,7 +527,6 @@ impl App {
         }
         self.pl.fresh.retain(|_, t0| now - *t0 < 1.7);
         self.pl_menus(&ctx);
-        self.pl_quick(&ctx);
     }
 
     fn pl_skeleton(&self, ui: &mut Ui, body: Rect, grid: bool) {
@@ -544,7 +566,8 @@ impl App {
         let left = body.left() + 12.0;
         let width = body.width() - 24.0;
         // A column the filter already pins (one brand, one type) is left out.
-        let (show_brand, show_type) = (self.pl.brand.is_none(), self.pl.typ.is_none());
+        let searching = !self.pl.q.trim().is_empty();
+        let (show_brand, show_type) = (self.pl.brand.is_none() || searching, self.pl.typ.is_none() || searching);
         let wd: [f32; 6] = if narrow {
             let rest = (width - 110.0 - 64.0).max(100.0);
             [0.0, rest, 0.0, 110.0, 0.0, 64.0]
@@ -700,8 +723,9 @@ impl App {
                 }
                 // Model over its notes (narrow: brand · type underneath).
                 let mc = c(1);
+                // A brand or type the filter pins isn't repeated on every row.
                 let sub = if narrow {
-                    [it.brand.as_str(), it.typ.as_str(), it.notes.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ")
+                    [if show_brand { it.brand.as_str() } else { "" }, if show_type { it.typ.as_str() } else { "" }, it.notes.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ")
                 } else {
                     crate::format::one_line(&it.notes)
                 };
@@ -732,7 +756,11 @@ impl App {
                 if editing_this {
                     let (_, text, focus, bad) = inline.clone().unwrap_or_default();
                     let mut text = text;
-                    let ir = Rect::from_min_max(pos2(pc.right() - 8.0 - 104.0, cy - 15.0), pos2(pc.right() - 4.0, cy + 15.0));
+                    // One box holds the field and its buttons: Save, Edit, Delete. It spans the
+                    // price, updated and tools columns, which it covers while open.
+                    let ir = Rect::from_min_max(pos2(pc.left() + 4.0, cy - 16.0), pos2(c(5).right() - 4.0, cy + 16.0));
+                    const BTN: f32 = 26.0;
+                    let trail = 3.0 * BTN + 2.0 * 2.0 + 6.0;
                     let iid = Id::unique("pl-inline");
                     if focus {
                         ui.memory_mut(|m| m.request_focus(iid));
@@ -746,18 +774,38 @@ impl App {
                         (false, false)
                     };
                     let (down, up) = if has { ui.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::ArrowDown), i.consume_key(Modifiers::NONE, Key::ArrowUp))) } else { (false, false) };
-                    let o = Input::new(iid, &mut text).placeholder(if conceal { "New price" } else { "" }).invalid(bad).show_at(ui, ir);
+                    let o = Input::new(iid, &mut text).placeholder(if conceal { "New price" } else { "" }).invalid(bad).trail(trail).show_at(ui, ir);
+                    let br = |i: usize| Rect::from_min_size(pos2(ir.right() - 3.0 - (3 - i) as f32 * BTN - (2 - i) as f32 * 2.0, ir.center().y - BTN / 2.0), vec2(BTN, BTN));
+                    // A hairline between the field and its buttons; Save carries a faint accent.
+                    let dx0 = br(0).left() - 4.0;
+                    ui.painter().vline(dx0, (ir.top() + 7.0)..=(ir.bottom() - 7.0), Stroke::new(1.0, k.divider));
+                    w::fill(ui.painter(), br(0), 6.0, k.accent_a(0.10));
+                    let sb = TbBtn::new(Icon::Check).size(BTN, BTN).radius(6.0).icon_size(15.0).color(k.accent).show_at(ui, br(0), Id::unique(("pl-in-save", &it.id)));
+                    w::tip(&sb, "Save", Some("Enter"));
+                    let eb = TbBtn::new(Icon::Pencil).size(BTN, BTN).radius(6.0).icon_size(14.0).show_at(ui, br(1), Id::unique(("pl-in-ed", &it.id)));
+                    w::tip(&eb, "Edit", None);
+                    let db = TbBtn::new(Icon::Trash).size(BTN, BTN).radius(6.0).icon_size(14.0).danger().show_at(ui, br(2), Id::unique(("pl-in-del", &it.id)));
+                    w::tip(&db, "Delete", None);
+                    // A click inside the box (its buttons included) doesn't count as leaving it.
+                    let in_box = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| ir.contains(p));
                     let step = if tab || down {
                         Some(1)
                     } else if back || up {
                         Some(-1)
-                    } else if o.enter || (o.resp.lost_focus() && !focus) {
+                    } else if o.enter || sb.clicked() || (o.resp.lost_focus() && !focus && !in_box) {
                         Some(0)
                     } else {
                         None
                     };
-                    if let Some(s) = step {
+                    if eb.clicked() {
+                        acts.push(Act::Edit(it.clone()));
+                    } else if db.clicked() {
+                        acts.push(Act::Delete(it.clone()));
+                    } else if let Some(s) = step {
                         acts.push(Act::Commit(it.clone(), text.clone(), s));
+                    } else if o.resp.lost_focus() && in_box {
+                        // Pressed in the box but not on a button: keep typing.
+                        ui.memory_mut(|m| m.request_focus(iid));
                     }
                     inline_text = Some((text, false));
                 } else {
@@ -775,16 +823,19 @@ impl App {
                         acts.push(Act::Inline(it.clone()));
                     }
                 }
-                // Updated.
-                if wd[4] > 0.0 {
+                // Updated (covered by the price box while it is open).
+                if wd[4] > 0.0 && !editing_this {
                     if let Some(ms) = it.updated_millis() {
                         let g = w::text(ui, &ago(ms), font(size::SM, 400), k.text_tertiary);
                         w::put_left(&pt, &g, c(4).left() + 8.0, cy, k.text_tertiary);
                     }
                 }
-                // Hover tools.
+                // Hover tools (inside the price box while it is open).
                 let tc = c(5);
-                let op = w::anim(ui, Id::unique(("pl-tools", &it.id)), hovered || hl, w::T_FAST) * alpha;
+                let op = w::anim(ui, Id::unique(("pl-tools", &it.id)), (hovered || hl) && !editing_this, w::T_FAST) * alpha;
+                if editing_this {
+                    continue;
+                }
                 let dr = Rect::from_min_size(pos2(tc.right() - 8.0 - 28.0, cy - 14.0), vec2(28.0, 28.0));
                 let er = dr.translate(vec2(-30.0, 0.0));
                 let eb = TbBtn::new(Icon::Pencil).size(28.0, 28.0).radius(7.0).icon_size(14.0).show_faded(ui, er, Id::unique(("pl-ed", &it.id)), op);
@@ -842,6 +893,7 @@ impl App {
                     self.start_inline(&p);
                 }
                 Act::Delete(p) => {
+                    self.pl.inline = None;
                     let label = format!("“{}”", p.model);
                     self.ask(ctx, format!("Delete {label}?"), "Delete", true, super::ConfirmRun::DeletePrice { id: p.id.clone(), label });
                 }
@@ -907,7 +959,9 @@ impl App {
         let group = if types { self.pl.typ.clone() } else { self.pl.brand.clone() };
         // Header: Brands | Types, or back to all of them.
         let hy = body.top() + 4.0 + 15.0;
+        let searching = !self.pl.q.trim().is_empty();
         match &group {
+            _ if searching => {}
             None => {
                 let mut sel = self.pl.grid_types;
                 let (hit, _) = w::tabs_tips(ui, Id::unique("pl-group"), body.left() + 12.0, hy, &["Brands", "Types"], sel, &[]);
@@ -935,7 +989,7 @@ impl App {
                 }
             }
         }
-        let area = Rect::from_min_max(pos2(body.left(), body.top() + 42.0), body.max);
+        let area = Rect::from_min_max(pos2(body.left(), body.top() + if searching { 4.0 } else { 42.0 }), body.max);
         let (cols, side) = tile_layout(area.width() - 24.0);
         let mut acts: Vec<Act> = Vec::new();
 
@@ -944,7 +998,8 @@ impl App {
             Group(String, usize),
             Item(usize),
         }
-        let tiles: Vec<Tile> = if group.is_none() {
+        // A search shows the matching prices themselves, from every group.
+        let tiles: Vec<Tile> = if group.is_none() && !searching {
             let mut counts: HashMap<String, usize> = HashMap::new();
             for &i in view {
                 let p = &pm.prices[i];
@@ -974,7 +1029,9 @@ impl App {
         child.set_clip_rect(area.intersect(ui.clip_rect()));
         let since = self.page_since.max(self.pl.grid_since);
         let reduce = w::reduce_motion();
-        let quick_id = self.pl.quick.as_ref().map(|q| q.0.clone());
+        let quick = self.pl.quick.clone();
+        let quick_id = quick.as_ref().map(|q| q.0.clone());
+        let mut quick_out: Option<(PriceItem, String, bool, bool, bool, Rect)> = None;
         let salt = (types, group.clone());
         egui::ScrollArea::vertical().id_salt(("pl-grid-scroll", &salt)).auto_shrink([false, false]).show_viewport(&mut child, |ui, vp| {
             ui.set_height(4.0 + rows as f32 * (side + GAP) + super::fab::CLEARANCE);
@@ -1031,18 +1088,73 @@ impl App {
                     }
                     Tile::Item(i) => {
                         let it = &pm.prices[*i];
-                        let g = w::wrapped(ui, &it.model, font(size::BASE, 600), k.text_primary, inner.width(), 3, None);
-                        pt.galley(inner.min, g.clone(), k.text_primary);
-                        let sub = if types { &it.brand } else { &it.typ };
-                        let sg = w::trunc(ui, sub, font(size::XS, 400), k.text_tertiary, inner.width());
-                        pt.galley(pos2(inner.left(), inner.top() + g.size().y + 3.0), sg, k.text_tertiary);
-                        let price = self.pl_price(it);
-                        let pg = if self.pl.conceal { w::text(ui, HIDDEN, num(size::LG, 600), k.text_tertiary) } else { w::text(ui, &money(price as f64), num(size::LG, 600), k.text_primary) };
-                        pt.galley(pos2(inner.left(), inner.bottom() - pg.size().y), pg, k.text_primary);
-                        if it.pending {
-                            w::icon(&pt, pos2(inner.right() - 7.0, inner.bottom() - 9.0), 13.0, Icon::Clock, k.text_tertiary);
+                        // An open tile turns into its own edit view: the face fades out, the
+                        // editor fades in, all inside the square.
+                        let e = if reduce { open as u8 as f32 } else { w::anim(ui, resp.id.with("edit"), open, 0.24) };
+                        // In sequence, so the two never overlap: the face goes, then the editor comes.
+                        let mut face = pt.clone();
+                        face.multiply_opacity(1.0 - w::smoothstep(0.0, 0.45, e));
+                        if e < 0.45 {
+                            let g = w::wrapped(ui, &it.model, font(size::BASE, 600), k.text_primary, inner.width(), 3, None);
+                            face.galley(inner.min, g.clone(), k.text_primary);
+                            let sub = if searching {
+                                [it.brand.as_str(), it.typ.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ")
+                            } else if types {
+                                it.brand.clone()
+                            } else {
+                                it.typ.clone()
+                            };
+                            let sg = w::trunc(ui, &sub, font(size::XS, 400), k.text_tertiary, inner.width());
+                            face.galley(pos2(inner.left(), inner.top() + g.size().y + 3.0), sg, k.text_tertiary);
+                            let price = self.pl_price(it);
+                            let pg = if self.pl.conceal { w::text(ui, HIDDEN, num(size::LG, 600), k.text_tertiary) } else { w::text(ui, &money(price as f64), num(size::LG, 600), k.text_primary) };
+                            face.galley(pos2(inner.left(), inner.bottom() - pg.size().y), pg, k.text_primary);
+                            if it.pending {
+                                w::icon(&face, pos2(inner.right() - 7.0, inner.bottom() - 9.0), 13.0, Icon::Clock, k.text_tertiary);
+                            }
                         }
-                        if resp.clicked() {
+                        if open {
+                            if let Some((_, text, at, _, bad)) = quick.clone() {
+                                let mut text = text;
+                                let mut eu = ui.new_child(egui::UiBuilder::new().max_rect(lifted).id_salt(("pl-tile-ed", &it.id)));
+                                eu.multiply_opacity(w::smoothstep(0.45, 1.0, e) * alpha);
+                                // Small tiles (narrow windows) get tighter spacing and an icon Save.
+                                let compact = lifted.width() < 128.0;
+                                let pad = lifted.shrink(if compact { 9.0 } else { 13.0 });
+                                let (bh, fh, gap) = if compact { (24.0, 26.0, 5.0) } else { (26.0, 30.0, 8.0) };
+                                let ep = eu.painter().clone();
+                                // Model, then brand · type.
+                                let gm = w::trunc(&eu, &it.model, font(size::BASE, 600), k.text_primary, pad.width());
+                                ep.galley(pad.min, gm.clone(), k.text_primary);
+                                let by = pad.bottom() - bh;
+                                let fr = Rect::from_min_max(pos2(pad.left(), by - gap - fh), pos2(pad.right(), by - gap));
+                                let bt = [it.brand.as_str(), it.typ.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+                                let gs = w::trunc(&eu, &bt, font(size::XS, 400), k.text_tertiary, pad.width());
+                                let sy = pad.top() + gm.size().y + 1.0;
+                                if sy + gs.size().y <= fr.top() - 2.0 {
+                                    ep.galley(pos2(pad.left(), sy), gs, k.text_tertiary);
+                                }
+                                // Buttons along the bottom: Delete, Edit · Save.
+                                let db = TbBtn::new(Icon::Trash).size(bh, bh).radius(7.0).icon_size(14.0).danger().show_at(&mut eu, Rect::from_min_size(pos2(pad.left(), by), vec2(bh, bh)), Id::unique(("pl-q-del", &it.id)));
+                                w::tip(&db, "Delete", None);
+                                let eb = TbBtn::new(Icon::Pencil).size(bh, bh).radius(7.0).icon_size(14.0).show_at(&mut eu, Rect::from_min_size(pos2(pad.left() + bh + 2.0, by), vec2(bh, bh)), Id::unique(("pl-q-ed", &it.id)));
+                                w::tip(&eb, "Edit all fields", None);
+                                let room = pad.width() - 2.0 * bh - 2.0 - 6.0;
+                                let sbtn = Btn::new("Save").sm().kind(Kind::Primary);
+                                let sbtn = if sbtn.measure(&eu) <= room { sbtn } else { Btn::new("").icon(Icon::Check, 15.0).sm().kind(Kind::Primary) };
+                                let sw = sbtn.measure(&eu).min(room);
+                                let sb = sbtn.id(("pl-q-save", &it.id)).show_at(&mut eu, Rect::from_min_size(pos2(pad.right() - sw, by), vec2(sw, bh)));
+                                w::tip(&sb, "Save", Some("Enter"));
+                                // The price field, between the names and the buttons.
+                                let iid = Id::unique("pl-quick-input");
+                                if now - at < 0.05 || (now - at < 0.4 && !eu.memory(|m| m.has_focus(iid))) {
+                                    eu.memory_mut(|m| m.request_focus(iid));
+                                    w::set_cursor(&eu, iid, text.chars().count(), true);
+                                }
+                                let o = Input::new(iid, &mut text).placeholder(if self.pl.conceal { "New price" } else { "" }).invalid(bad).show_at(&mut eu, fr);
+                                quick_out = Some((it.clone(), text, o.enter || sb.clicked(), eb.clicked(), db.clicked(), lifted));
+                            }
+                        } else if resp.clicked() {
                             acts.push(Act::Quick(it.clone(), lifted));
                         }
                         if resp.secondary_clicked() {
@@ -1052,73 +1164,45 @@ impl App {
                 }
             }
         });
+        // The open tile: save, edit, delete, or close on a click anywhere outside it.
+        if let Some((it, text, save, edit, del, rect)) = quick_out {
+            if let Some(q) = self.pl.quick.as_mut() {
+                q.1 = text.clone();
+            }
+            let outside = ctx.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p)));
+            if save {
+                match self.pl_typed(&it, &text) {
+                    Some(v) => {
+                        let prev = self.pl_price(&it);
+                        if v != prev {
+                            self.pl_set_price(&it, v, prev);
+                        }
+                        self.pl.quick = None;
+                    }
+                    None => {
+                        if let Some(q) = self.pl.quick.as_mut() {
+                            q.4 = true;
+                        }
+                    }
+                }
+            } else if edit {
+                self.pl.quick = None;
+                self.open_price(&ctx, Some(&it));
+            } else if del {
+                self.pl.quick = None;
+                let label = format!("“{}”", it.model);
+                self.ask(&ctx, format!("Delete {label}?"), "Delete", true, super::ConfirmRun::DeletePrice { id: it.id.clone(), label });
+            } else if outside {
+                self.pl.quick = None;
+            }
+        } else if self.pl.quick.is_some() && !ctx.input(|i| i.pointer.any_down()) {
+            // The open tile scrolled out of view or left the results.
+            let shown = self.pl.quick.as_ref().is_some_and(|q| view.iter().any(|&i| self.pm.prices[i].id == q.0));
+            if !shown {
+                self.pl.quick = None;
+            }
+        }
         self.pl_acts(&ctx, acts, view);
-    }
-
-    /// The price popover over a grid tile: change the price, or edit / delete the item.
-    fn pl_quick(&mut self, ctx: &Context) {
-        let Some((id, mut text, at, anchor, bad)) = self.pl.quick.clone() else { return };
-        let Some(it) = self.pm.prices.iter().find(|p| p.id == id).cloned() else {
-            self.pl.quick = None;
-            return;
-        };
-        let k = t();
-        let first = ctx.input(|i| i.time) - at < 0.05;
-        let conceal = self.pl.conceal;
-        let (mut save, mut edit, mut del) = (false, false, false);
-        let pop = overlay::popover(ctx, Id::unique("pop-pl-quick"), anchor, 260.0, at, |ui| {
-            let width = 250.0;
-            let (r, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
-            let g = w::trunc(ui, &it.model, font(size::BASE, 600), k.text_primary, width - 16.0);
-            w::put_left(ui.painter(), &g, r.left() + 8.0, r.center().y, k.text_primary);
-            let (r, _) = ui.allocate_exact_size(vec2(width, 38.0), Sense::hover());
-            let iid = Id::unique("pl-quick-input");
-            if first {
-                ui.memory_mut(|m| m.request_focus(iid));
-                w::set_cursor(ui, iid, text.chars().count(), true);
-            }
-            let o = Input::new(iid, &mut text).placeholder(if conceal { "New price" } else { "" }).invalid(bad).show_at(ui, Rect::from_min_size(pos2(r.left() + 4.0, r.top() + 4.0), vec2(width - 8.0, 30.0)));
-            save |= o.enter;
-            let (r, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
-            let sb = Btn::new("Save").sm().kind(Kind::Primary);
-            let sw = sb.measure(ui);
-            let sr = Rect::from_min_size(pos2(r.right() - 4.0 - sw, r.top() + 5.0), vec2(sw, 26.0));
-            save |= sb.id("pl-quick-save").show_at(ui, sr).clicked();
-            let eb = Btn::new("Edit").icon(Icon::Pencil, 14.0).sm().kind(Kind::Ghost);
-            let ew = eb.measure(ui);
-            edit |= eb.id("pl-quick-edit").show_at(ui, Rect::from_min_size(pos2(sr.left() - 6.0 - ew, r.top() + 5.0), vec2(ew, 26.0))).clicked();
-            let db = TbBtn::new(Icon::Trash).size(28.0, 28.0).radius(7.0).icon_size(14.0).danger().show_at(ui, Rect::from_min_size(pos2(r.left() + 4.0, r.top() + 4.0), vec2(28.0, 28.0)), Id::unique("pl-quick-del"));
-            w::tip(&db, "Delete", None);
-            del |= db.clicked();
-        });
-        if let Some(q) = self.pl.quick.as_mut() {
-            q.1 = text.clone();
-        }
-        if save {
-            match self.pl_typed(&it, &text) {
-                Some(v) => {
-                    let prev = self.pl_price(&it);
-                    if v != prev {
-                        self.pl_set_price(&it, v, prev);
-                    }
-                    self.pl.quick = None;
-                }
-                None => {
-                    if let Some(q) = self.pl.quick.as_mut() {
-                        q.4 = true;
-                    }
-                }
-            }
-        } else if edit {
-            self.pl.quick = None;
-            self.open_price(ctx, Some(&it));
-        } else if del {
-            self.pl.quick = None;
-            let label = format!("“{}”", it.model);
-            self.ask(ctx, format!("Delete {label}?"), "Delete", true, super::ConfirmRun::DeletePrice { id: it.id.clone(), label });
-        } else if pop.dismiss {
-            self.pl.quick = None;
-        }
     }
 
     // ── Filter menus ──
@@ -1629,26 +1713,21 @@ fn icon_tabs(ui: &mut Ui, id: Id, right: f32, cy: f32, items: &[(Icon, &'static 
     let p = ui.painter().clone();
     w::fill(&p, rect, 8.0, k.control_bg);
     w::ring(&p, rect, 8.0, 1.0, k.control_border);
-    let s = w::anim(ui, id.with("slide"), selected == 1, w::T_BASE);
-    let pr = Rect::from_min_size(pos2(rect.left() + 2.0 + s * (cell.x + 2.0), rect.top() + 2.0), cell);
-    if theme::dark() {
-        paint::shadow(&p, pr, 6.0, 1.0, 2.0, 0.0, theme::rgba(0, 0, 0, 0.25));
-        w::fill(&p, pr, 6.0, k.surface_overlay);
-        w::ring(&p, pr, 6.0, 1.0, k.border_subtle);
-    } else {
-        paint::shadow(&p, pr, 6.0, 1.0, 2.0, 0.0, theme::rgba(16, 20, 40, 0.12));
-        w::fill(&p, pr, 6.0, egui::Color32::WHITE);
-    }
+    let cellr = |i: usize| Rect::from_min_size(pos2(rect.left() + 2.0 + i as f32 * (cell.x + 2.0), rect.top() + 2.0), cell);
+    let resps: Vec<egui::Response> = (0..items.len()).map(|i| ui.interact(cellr(i), id.with(i), Sense::click())).collect();
+    let shown = resps.iter().position(|r| r.clicked()).unwrap_or(selected);
+    w::tab_pill(ui, &p, id, rect.left(), cellr(shown));
     let mut hit = None;
     for (i, (icon, tip)) in items.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(rect.left() + 2.0 + i as f32 * (cell.x + 2.0), rect.top() + 2.0), cell);
-        let resp = ui.interact(r, id.with(i), Sense::click());
+        let r = cellr(i);
+        let resp = &resps[i];
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected == i, *tip));
         let h = w::anim(ui, resp.id.with("h"), resp.hovered(), w::T_FAST);
-        let c = theme::lerp(k.text_tertiary, k.text_primary, h.max(if selected == i { 1.0 } else { 0.0 }));
+        let s = w::anim(ui, resp.id.with("s"), shown == i, w::T_BASE);
+        let c = theme::lerp(k.text_tertiary, k.text_primary, h.max(s));
         w::icon(&p, r.center(), 15.0, *icon, c);
-        w::tip(&resp, tip, None);
-        w::focus_ring(&p, &resp, r, 6.0);
+        w::tip(resp, tip, None);
+        w::focus_ring(&p, resp, r, 6.0);
         if resp.clicked() {
             hit = Some(i);
         }

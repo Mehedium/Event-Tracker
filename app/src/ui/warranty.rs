@@ -14,7 +14,7 @@ use super::icons::Icon;
 use super::overlay::{self, ModalSpec, Phase};
 use super::portal_ui::PThen;
 use super::shoplist::{Pick, Selected, ShopList};
-use super::theme::{font, mono, num, size, t};
+use super::theme::{font, num, size, t};
 use super::widgets::{self as w, Btn, Input, Kind, TbBtn};
 use super::{App, DialogKind};
 use crate::db::Shop;
@@ -194,7 +194,7 @@ impl App {
         } else {
             let fixed = [64.0, 104.0, 132.0, 0.0, 0.0, 180.0, 72.0];
             let rest = (width - fixed.iter().sum::<f32>()).max(120.0);
-            let serial_w = (rest * 0.36).clamp(96.0, 240.0);
+            let serial_w = (rest * 0.38).clamp(130.0, 260.0);
             [64.0, 104.0, 132.0, rest - serial_w, serial_w, 180.0, 72.0]
         };
         let mut x = [left; 8];
@@ -383,20 +383,32 @@ impl App {
                 }
                 // Item over its note.
                 let ic = c(3);
+                // Narrow: the serial leads the line under the item, in bold.
+                let sn_lead = narrow && !pr.sn.trim().is_empty();
                 let note = if narrow {
-                    [pr.shop.trim(), pr.sn.trim(), pr.note.trim()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ")
+                    [pr.shop.trim(), pr.note.trim()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ")
                 } else {
                     crate::format::one_line(pr.note.trim())
                 };
                 let gdsc = w::trunc(ui, &pr.desc, font(size::BASE, 500), k.text_primary, ic.width() - 16.0);
                 let mut cut = gdsc.elided;
-                if note.is_empty() {
+                if note.is_empty() && !sn_lead {
                     w::put_left(&pt, &gdsc, ic.left() + 8.0, cy, k.text_primary);
                 } else {
                     pt.galley(pos2(ic.left() + 8.0, (cy - 16.0).round()), gdsc, k.text_primary);
-                    let gn = w::trunc(ui, &note, font(size::XS, 400), k.text_tertiary, ic.width() - 16.0);
-                    cut |= gn.elided || pr.note.trim().contains('\n');
-                    pt.galley(pos2(ic.left() + 8.0, (cy + 1.5).round()), gn, k.text_tertiary);
+                    let mut nx = ic.left() + 8.0;
+                    if sn_lead {
+                        let gs = w::trunc(ui, pr.sn.trim(), num(size::SM, 600), k.text_primary, ic.width() - 16.0);
+                        cut |= gs.elided;
+                        nx += gs.size().x + 8.0;
+                        pt.galley(pos2(ic.left() + 8.0, (cy + 1.0).round()), gs, k.text_primary);
+                    }
+                    let room = ic.right() - 8.0 - nx;
+                    if !note.is_empty() && room > 24.0 {
+                        let gn = w::trunc(ui, &note, font(size::XS, 400), k.text_tertiary, room);
+                        cut |= gn.elided || pr.note.trim().contains('\n');
+                        pt.galley(pos2(nx, (cy + 1.5).round()), gn, k.text_tertiary);
+                    }
                 }
                 if cut {
                     let it = ui.interact(ic, Id::unique(("wl-item", &pr.id)), Sense::hover());
@@ -406,8 +418,8 @@ impl App {
                 // Serial.
                 let sc = c(4);
                 if !narrow && !pr.sn.trim().is_empty() {
-                    let g = w::trunc(ui, pr.sn.trim(), mono(size::SM), k.text_secondary, sc.width() - 16.0);
-                    w::put_left(&pt, &g, sc.left() + 8.0, cy, k.text_secondary);
+                    let g = w::trunc(ui, pr.sn.trim(), num(size::MD, 600), k.text_primary, sc.width() - 16.0);
+                    w::put_left(&pt, &g, sc.left() + 8.0, cy, k.text_primary);
                     if g.elided {
                         let st = ui.interact(sc, Id::unique(("wl-sn", &pr.id)), Sense::hover());
                         w::tip(&st, pr.sn.trim(), None);

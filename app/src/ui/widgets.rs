@@ -500,11 +500,17 @@ pub struct Input<'a> {
     pub invalid: bool,
     pub password: bool,
     pub mono: bool,
+    /// Room kept free at the box's right end for buttons drawn inside it.
+    pub trail: f32,
 }
 
 impl<'a> Input<'a> {
     pub fn new(id: Id, value: &'a mut String) -> Self {
-        Input { id, value, placeholder: "", icon: None, invalid: false, password: false, mono: false }
+        Input { id, value, placeholder: "", icon: None, invalid: false, password: false, mono: false, trail: 0.0 }
+    }
+    pub fn trail(mut self, w: f32) -> Self {
+        self.trail = w;
+        self
     }
     pub fn placeholder(mut self, p: &'a str) -> Self {
         self.placeholder = p;
@@ -536,7 +542,7 @@ impl<'a> Input<'a> {
             icon(ui.painter(), pos2(x + 7.0, rect.center().y), 14.0, i, k.text_tertiary);
             x += 14.0 + 8.0;
         }
-        let inner = Rect::from_min_max(pos2(x, rect.top()), pos2(rect.right() - 10.0, rect.bottom()));
+        let inner = Rect::from_min_max(pos2(x, rect.top()), pos2(rect.right() - 10.0 - self.trail, rect.bottom()));
         let f = if self.mono { theme::mono(size::BASE) } else { font(size::BASE, 400) };
         let hint = egui::RichText::new(self.placeholder).color(k.text_tertiary).font(f.clone());
         let out = TextEdit::singleline(self.value)
@@ -721,48 +727,92 @@ pub fn segmented(ui: &mut Ui, id: Id, items: &[(&str, usize)], selected: &mut us
         .collect();
     let total = 4.0 + widths.iter().map(|w| w.2).sum::<f32>() + 2.0 * (items.len().saturating_sub(1)) as f32;
     let (rect, resp) = ui.allocate_exact_size(vec2(total, 30.0), Sense::hover());
-    let p = ui.painter();
-    fill(p, rect, 8.0, k.control_bg);
-    ring(p, rect, 8.0, 1.0, k.control_border);
+    let p = ui.painter().clone();
+    fill(&p, rect, 8.0, k.control_bg);
+    ring(&p, rect, 8.0, 1.0, k.control_border);
+    let mut rects = Vec::with_capacity(items.len());
     let mut x = rect.left() + 2.0;
-    for (i, (gl, gc, w)) in widths.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(*w, 26.0));
-        let ir = ui.interact(r, id.with(i), Sense::click());
-        if ir.clicked() {
-            *selected = i;
-        }
-        let sel = *selected == i;
-        let h = anim(ui, ir.id.with("h"), ir.hovered(), T_FAST);
-        let s = anim(ui, ir.id.with("s"), sel, T_BASE);
-        if s > 0.0 {
-            let p2 = {
-                let mut p2 = ui.painter().clone();
-                p2.multiply_opacity(s);
-                p2
-            };
-            if dark() {
-                paint::shadow(&p2, r, 6.0, 1.0, 2.0, 0.0, rgba(0, 0, 0, 0.25));
-                fill(&p2, r, 6.0, k.surface_overlay);
-                ring(&p2, r, 6.0, 1.0, k.border_subtle);
-                top_line(&p2, r, 6.0, rgba(255, 255, 255, 0.06));
-            } else {
-                paint::shadow(&p2, r, 6.0, 1.0, 2.0, 0.0, rgba(16, 20, 40, 0.12));
-                fill(&p2, r, 6.0, Color32::WHITE);
-                halo(&p2, r, 6.0, 1.0, rgba(16, 20, 40, 0.05));
-            }
-        }
-        let c = theme::lerp(k.text_secondary, k.text_primary, h.max(s));
-        put_left(ui.painter(), gl, r.left() + 10.0, r.center().y, c);
-        put_left(ui.painter(), gc, r.left() + 10.0 + gl.size().x + 6.0, r.center().y, k.text_tertiary);
+    for (_, _, w) in &widths {
+        rects.push(Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(*w, 26.0)));
         x += w + 2.0;
+    }
+    // Clicks first, so the pill sets off in the same frame.
+    let resps: Vec<Response> = rects.iter().enumerate().map(|(i, r)| ui.interact(*r, id.with(i), Sense::click())).collect();
+    if let Some(i) = resps.iter().position(|r| r.clicked()) {
+        *selected = i;
+    }
+    if let Some(target) = rects.get(*selected) {
+        tab_pill(ui, &p, id, rect.left(), *target);
+    }
+    for (i, ((gl, gc, _), r)) in widths.iter().zip(&rects).enumerate() {
+        let ir = &resps[i];
+        ir.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, *selected == i, items[i].0));
+        let h = anim(ui, ir.id.with("h"), ir.hovered(), T_FAST);
+        let s = anim(ui, ir.id.with("s"), *selected == i, T_BASE);
+        let c = theme::lerp(k.text_secondary, k.text_primary, h.max(s));
+        put_left(&p, gl, r.left() + 10.0, r.center().y, c);
+        put_left(&p, gc, r.left() + 10.0 + gl.size().x + 6.0, r.center().y, k.text_tertiary);
+        focus_ring(&p, ir, *r, 6.0);
     }
     resp
 }
 
+/// How long a tab pill takes to slide to a newly picked tab.
+pub const TAB_SLIDE: f32 = 0.32;
+
+#[derive(Clone, Copy)]
+struct Slide {
+    /// Pill (left, width) relative to the control, where it set off from and where it goes.
+    from: (f32, f32),
+    to: (f32, f32),
+    /// 0..1 progress, advanced once per frame by that frame's time (at most 1/30 s), so a slow
+    /// frame (a new page's first one) can't swallow the slide.
+    p: f32,
+    frame: u64,
+}
+
+/// The selected-tab pill of every segmented control: it slides (with a soft spring) from where
+/// it is to `target`, even when the pick changes mid-slide. `origin_x` is the control's left
+/// edge; the slide is kept relative to it, so a control that moves doesn't animate.
+pub fn tab_pill(ui: &Ui, p: &Painter, id: Id, origin_x: f32, target: Rect) {
+    let key = id.with("pill");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let to = (target.left() - origin_x, target.width());
+    let dur = if reduce_motion() { 0.0 } else { TAB_SLIDE };
+    let mut s = ui.data(|d| d.get_temp::<Slide>(key)).unwrap_or(Slide { from: to, to, p: 1.0, frame });
+    if s.frame != frame {
+        let dt = ui.input(|i| i.unstable_dt).clamp(0.0, 1.0 / 30.0);
+        s.p = if dur <= 0.0 { 1.0 } else { (s.p + dt / dur).min(1.0) };
+        s.frame = frame;
+    }
+    let at = |s: &Slide| {
+        let e = ease_spring(s.p);
+        (s.from.0 + (s.to.0 - s.from.0) * e, s.from.1 + (s.to.1 - s.from.1) * e)
+    };
+    if (to.0 - s.to.0).abs() > 0.5 || (to.1 - s.to.1).abs() > 0.5 {
+        s = Slide { from: at(&s), to, p: if dur <= 0.0 { 1.0 } else { 0.0 }, frame };
+    }
+    if s.p < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|d| d.insert_temp(key, s));
+    let (l, w) = at(&s);
+    let r = Rect::from_min_size(pos2(origin_x + l, target.top()), vec2(w.max(8.0), target.height()));
+    if dark() {
+        paint::shadow(p, r, 6.0, 1.0, 2.0, 0.0, rgba(0, 0, 0, 0.25));
+        fill(p, r, 6.0, t().surface_overlay);
+        ring(p, r, 6.0, 1.0, t().border_subtle);
+        top_line(p, r, 6.0, rgba(255, 255, 255, 0.06));
+    } else {
+        paint::shadow(p, r, 6.0, 1.0, 2.0, 0.0, rgba(16, 20, 40, 0.12));
+        fill(p, r, 6.0, Color32::WHITE);
+        halo(p, r, 6.0, 1.0, rgba(16, 20, 40, 0.05));
+    }
+}
+
 /// The same segmented look, absolutely placed, labels only (the page switch).
-/// Returns the clicked index and the control's rect.
-/// A segmented control whose selected pill slides between items. `keys`: a shortcut shown in
-/// each item's tooltip (empty for none).
+/// Returns the clicked index and the control's rect. `keys`: a shortcut shown in each item's
+/// tooltip (empty for none).
 pub fn tabs_tips(ui: &mut Ui, id: Id, x: f32, cy: f32, items: &[&str], selected: usize, keys: &[&'static str]) -> (Option<usize>, Rect) {
     let k = t();
     let lf = font(size::SM, 500);
@@ -773,56 +823,30 @@ pub fn tabs_tips(ui: &mut Ui, id: Id, x: f32, cy: f32, items: &[&str], selected:
     let p = ui.painter().clone();
     fill(&p, rect, 8.0, k.control_bg);
     ring(&p, rect, 8.0, 1.0, k.control_border);
-    let mut clicked = None;
-    // Item rects, then the sliding pill under the labels.
     let mut rects = Vec::with_capacity(items.len());
     let mut cx = rect.left() + 2.0;
     for w in &widths {
         rects.push(Rect::from_min_size(pos2(cx, rect.top() + 2.0), vec2(*w, 26.0)));
         cx += w + 2.0;
     }
-    if let Some(target) = rects.get(selected).copied() {
-        let now = ui.input(|i| i.time);
-        let key = id.with("slide");
-        // (from left, from width, to left, to width, start time), relative to the control.
-        let (fl, fw, tl, tw, t0) = ui.data(|d| d.get_temp::<(f32, f32, f32, f32, f64)>(key)).unwrap_or((target.left() - x, target.width(), target.left() - x, target.width(), 0.0));
-        let dur = if reduce_motion() { 0.0 } else { 0.22 };
-        let p0 = if dur <= 0.0 { 1.0 } else { ((now - t0) / dur).clamp(0.0, 1.0) as f32 };
-        let e = ease_out(p0);
-        let (cl, cw) = (fl + (tl - fl) * e, fw + (tw - fw) * e);
-        let (nl, nw) = (target.left() - x, target.width());
-        if (nl - tl).abs() > 0.5 || (nw - tw).abs() > 0.5 {
-            ui.data_mut(|d| d.insert_temp(key, (cl, cw, nl, nw, now)));
-            ui.ctx().request_repaint();
-        } else if p0 < 1.0 {
-            ui.ctx().request_repaint();
-        }
-        let r = Rect::from_min_size(pos2(x + cl, target.top()), vec2(cw, 26.0));
-        if dark() {
-            paint::shadow(&p, r, 6.0, 1.0, 2.0, 0.0, rgba(0, 0, 0, 0.25));
-            fill(&p, r, 6.0, k.surface_overlay);
-            ring(&p, r, 6.0, 1.0, k.border_subtle);
-            top_line(&p, r, 6.0, rgba(255, 255, 255, 0.06));
-        } else {
-            paint::shadow(&p, r, 6.0, 1.0, 2.0, 0.0, rgba(16, 20, 40, 0.12));
-            fill(&p, r, 6.0, Color32::WHITE);
-            halo(&p, r, 6.0, 1.0, rgba(16, 20, 40, 0.05));
-        }
+    // Clicks first, so the pill sets off in the same frame as the click.
+    let resps: Vec<Response> = rects.iter().enumerate().map(|(i, r)| ui.interact(*r, id.with(i), Sense::click())).collect();
+    let clicked = resps.iter().position(|r| r.clicked());
+    let shown = clicked.unwrap_or(selected);
+    if let Some(target) = rects.get(shown) {
+        tab_pill(ui, &p, id, x, *target);
     }
     for (i, (g, r)) in gs.iter().zip(&rects).enumerate() {
-        let ir = ui.interact(*r, id.with(i), Sense::click());
+        let ir = &resps[i];
         ir.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected == i, items[i]));
         if let Some(&key) = keys.get(i).filter(|k| !k.is_empty()) {
-            tip(&ir, items[i], Some(key));
-        }
-        if ir.clicked() {
-            clicked = Some(i);
+            tip(ir, items[i], Some(key));
         }
         let h = anim(ui, ir.id.with("h"), ir.hovered(), T_FAST);
-        let s = anim(ui, ir.id.with("s"), selected == i, T_BASE);
+        let s = anim(ui, ir.id.with("s"), shown == i, T_BASE);
         let c = theme::lerp(k.text_secondary, k.text_primary, h.max(s));
         put_center(&p, g, r.center(), c);
-        focus_ring(&p, &ir, *r, 6.0);
+        focus_ring(&p, ir, *r, 6.0);
     }
     (clicked, rect)
 }

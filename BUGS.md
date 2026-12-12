@@ -8,6 +8,8 @@ Items 1–23 (queued 2026-12-07/08) shipped in **v2.2.0** (2026-12-08), released
 
 Items 24–31 (queued 2026-12-08) shipped in **v2.3.0** (2026-12-08), listed under Fixed.
 
+Items 32–37 (queued 2026-12-12) shipped in **v2.4.0** (2026-12-12), listed under Fixed.
+
 **Testing aids (development only)**
 - **Demo mode:** `PMCET_DEMO=1` turns the portal pages on without Firestore. They read and write `portal_demo.db` beside `tracker.db`, seeded once with 14 shops, about 60 sales, 140 warranty items and 320 prices. Nothing goes over the network. Delete `portal_demo.db` for fresh dummy data.
 - **Screenshot runs:** `PMCET_SHOTS=<folder>` plus `PMCET_SHOT_PLAN="name|action,action;…"` set up each named state, save `<name>.png` and quit (actions are listed in `app/src/ui/shots.rs`). Popovers stay open without window focus during a run, and a screenshot run skips the one-copy check, so it works while another copy is open.
@@ -62,6 +64,11 @@ Add sale and Product tracking pages inside the app, reading and writing the same
 
 ## Fixed
 
+- 2026-12-12 Price list search looks through every price whatever brand, type or grid group is picked, and matches the price too ("25650", "25,650", "৳25650"). In Grid a search shows the matching prices themselves from every group, each tile labelled brand · type.
+- 2026-12-12 Price list: the inline price editor is one box holding the field, a hairline, then Save (faint accent), Edit and Delete; it covers the Updated and tools columns while open. Clicking inside the box keeps typing; clicking away still saves. In Grid the price popover is gone: the clicked tile itself turns into its editor (model, brand · type, price field, Delete, Edit, Save), all inside the square; the face fades out, then the editor fades in; Enter saves, Esc or a click outside closes; small tiles use an icon Save.
+- 2026-12-12 Warranty log: Serial is 14 px semibold in the primary text colour, its column wider; on narrow windows the serial leads the line under the item in bold.
+- 2026-12-12 Price list: a picked brand or type fills its filter button in the accent tint (the shop-filter style), so the group on screen reads at a glance; on narrow windows rows no longer repeat the picked brand/type under the model.
+- 2026-12-12 Every tab row slides its pill: page tabs, Brands | Types, List | Grid, Activity history and the Brands & types dialog, through one helper (`widgets::tab_pill`). The page tabs' slide used to be lost: 0.22 s ease-out on wall time, so a new page's slow first frame swallowed it. Now 0.32 s spring, stepped per frame. Recorded in the native-ui-playbook (motion §5b).
 - 2026-12-08 Warranty log sorts like the web tracker (date, then time label compared as text the web's way), so a reused low number such as #2810 sits with its date, not its number. New numbers still take the lowest free one from 2001.
 - 2026-12-08 Floating button at each page's bottom right: + on Events (new entry) and Warranty log (add item; the control row's "Add item" button and Events' "New entry" are gone), search on Price list, which glides and stretches into the search box and selects what was searched before (Ctrl+F does the same). Lists keep room under their last row; toasts stack above the button.
 - 2026-12-08 Updates keep the portal connection: settings are written atomically and an unreadable settings file is set aside instead of replaced with defaults; settings and portal_cache.db opens retry, the cache waits on a busy lock, and a failed open reconnects on the next sync instead of staying dead until restart.
