@@ -780,6 +780,11 @@ pub fn tab_pill(ui: &Ui, p: &Painter, id: Id, origin_x: f32, target: Rect) {
     let to = (target.left() - origin_x, target.width());
     let dur = if reduce_motion() { 0.0 } else { TAB_SLIDE };
     let mut s = ui.data(|d| d.get_temp::<Slide>(key)).unwrap_or(Slide { from: to, to, p: 1.0, frame });
+    // Not drawn last frame (its page or row was away): it shows where it belongs, no slide
+    // from wherever it was left.
+    if frame > s.frame + 1 {
+        s = Slide { from: to, to, p: 1.0, frame };
+    }
     if s.frame != frame {
         let dt = ui.input(|i| i.unstable_dt).clamp(0.0, 1.0 / 30.0);
         s.p = if dur <= 0.0 { 1.0 } else { (s.p + dt / dur).min(1.0) };
@@ -820,6 +825,14 @@ pub fn tabs_tips(ui: &mut Ui, id: Id, x: f32, cy: f32, items: &[&str], selected:
     let widths: Vec<f32> = gs.iter().map(|g| (12.0 + g.size().x + 12.0).ceil()).collect();
     let total = 4.0 + widths.iter().sum::<f32>() + 2.0 * (items.len().saturating_sub(1)) as f32;
     let rect = Rect::from_min_size(pos2(x, cy - 15.0), vec2(total, 30.0));
+    // Tabs shown or hidden (Settings): the bar is laid out afresh, so the pill takes its new
+    // place at once instead of gliding across a bar that has already changed under it.
+    let sig = items.join("\u{1}");
+    let sig_id = id.with("items");
+    if ui.data(|d| d.get_temp::<String>(sig_id)).is_some_and(|old| old != sig) {
+        ui.data_mut(|d| d.remove::<Slide>(id.with("pill")));
+    }
+    ui.data_mut(|d| d.insert_temp(sig_id, sig));
     let p = ui.painter().clone();
     fill(&p, rect, 8.0, k.control_bg);
     ring(&p, rect, 8.0, 1.0, k.control_border);
@@ -829,8 +842,9 @@ pub fn tabs_tips(ui: &mut Ui, id: Id, x: f32, cy: f32, items: &[&str], selected:
         rects.push(Rect::from_min_size(pos2(cx, rect.top() + 2.0), vec2(*w, 26.0)));
         cx += w + 2.0;
     }
-    // Clicks first, so the pill sets off in the same frame as the click.
-    let resps: Vec<Response> = rects.iter().enumerate().map(|(i, r)| ui.interact(*r, id.with(i), Sense::click())).collect();
+    // Clicks first, so the pill sets off in the same frame as the click. Each tab is known by
+    // its label, so its hover and selected shading stay with it when tabs come and go.
+    let resps: Vec<Response> = rects.iter().enumerate().map(|(i, r)| ui.interact(*r, id.with(items[i]), Sense::click())).collect();
     let clicked = resps.iter().position(|r| r.clicked());
     let shown = clicked.unwrap_or(selected);
     if let Some(target) = rects.get(shown) {

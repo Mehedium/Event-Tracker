@@ -1,4 +1,4 @@
-//! Settings: the business name, and (revealed by clicking the version five times) the
+//! Settings: the business name, which page tabs show (portal on), and (revealed by clicking the version five times) the
 //! Firestore portal: project, keys and Google sign-in, behind a switch that only shows or
 //! hides them (the portal keeps running either way).
 
@@ -8,7 +8,7 @@ use super::dialogs::field_label;
 use super::overlay::{self, ModalSpec, Phase};
 use super::theme::{font, num, size, t};
 use super::widgets::{self as w, Btn, Input, Kind};
-use super::App;
+use super::{App, Page};
 use crate::portal::PCmd;
 use crate::settings::PortalSettings;
 
@@ -28,6 +28,7 @@ impl SettingsUi {
 
 enum Act {
     Name,
+    ToggleTab(Page),
     Done,
     Unlock,
     TogglePortal,
@@ -44,6 +45,9 @@ impl App {
         let pm = self.pm.clone();
         let unlocked = self.settings.portal.unlocked;
         let hidden = self.settings.portal.setup_hidden;
+        // Tabs to pick from: only with the portal on (otherwise Events is the only page).
+        let tabs: Vec<(Page, bool)> = if self.portal_on() { Page::ALL.into_iter().map(|p| (p, !self.settings.page_hidden(p.key()))).collect() } else { vec![] };
+        let shown = tabs.iter().filter(|t| t.1).count();
         let st = &mut self.settings_ui;
         let version = crate::updater::current_version();
         let mut footer = |ui: &mut Ui| {
@@ -74,6 +78,23 @@ impl App {
                 let o = Input::new(id, &mut st.name).placeholder("Event Tracker").show_at(ui, r);
                 if o.changed || o.enter {
                     acts.borrow_mut().push(Act::Name);
+                }
+
+                if !tabs.is_empty() {
+                    ui.add_space(8.0);
+                    field_label(ui, "Tabs");
+                    // Two to a row, in tab order; the last one shown can't be switched off.
+                    let col = (width / 2.0).floor();
+                    for pair in tabs.chunks(2) {
+                        let (row, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+                        for (i, &(page, on)) in pair.iter().enumerate() {
+                            let cell = Rect::from_min_size(pos2(row.left() + col * i as f32, row.top()), vec2(col, 30.0));
+                            let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(cell).layout(Layout::left_to_right(Align::Center)));
+                            if w::switch_row(&mut cu, Id::unique(("tab-on", page.key())), on, page.label(), !(on && shown == 1)).clicked() {
+                                acts.borrow_mut().push(Act::ToggleTab(page));
+                            }
+                        }
+                    }
                 }
 
                 if unlocked {
@@ -149,6 +170,17 @@ impl App {
                         self.settings.business_name = name;
                         self.save_settings();
                     }
+                }
+                Act::ToggleTab(page) => {
+                    let key = page.key();
+                    let more_than_one = self.pages().len() > 1;
+                    let h = &mut self.settings.hidden_pages;
+                    if h.iter().any(|k| k == key) {
+                        h.retain(|k| k != key);
+                    } else if more_than_one {
+                        h.push(key.to_string());
+                    }
+                    self.save_settings();
                 }
                 Act::Unlock => {
                     let c = &mut self.settings_ui.clicks;

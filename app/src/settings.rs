@@ -31,11 +31,14 @@ pub struct Settings {
     pub portal: PortalSettings,
     /// Price list shows the tile grid instead of the list.
     pub price_grid: bool,
+    /// Page tabs hidden from the top bar ("events", "sales", "warranty", "prices"). Only the
+    /// tab goes: its data stays and keeps syncing.
+    pub hidden_pages: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: Theme::Light, check_at_startup: true, business_name: String::new(), portal: PortalSettings::default(), price_grid: false }
+        Settings { theme: Theme::Light, check_at_startup: true, business_name: String::new(), portal: PortalSettings::default(), price_grid: false, hidden_pages: vec![] }
     }
 }
 
@@ -44,6 +47,9 @@ impl Settings {
         Some(self.business_name.trim()).filter(|s| !s.is_empty())
     }
 
+    pub fn page_hidden(&self, key: &str) -> bool {
+        self.hidden_pages.iter().any(|k| k == key)
+    }
 }
 
 /// The optional Firestore portal. Nothing project-specific is compiled in: every value is
@@ -243,6 +249,9 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"businessName":"  Acme "}"#).unwrap();
         assert_eq!(s.business(), Some("Acme"));
         assert!(s.check_at_startup);
+        assert!(s.hidden_pages.is_empty());
+        let s: Settings = serde_json::from_str(r#"{"hiddenPages":["sales"]}"#).unwrap();
+        assert!(s.page_hidden("sales") && !s.page_hidden("events"));
     }
 
     #[test]

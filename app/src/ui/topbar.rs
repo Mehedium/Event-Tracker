@@ -100,13 +100,15 @@ impl App {
                 }
             }
         }
-        // Page switch (portal turned on).
-        if self.portal_on() {
-            let pages = super::Page::ALL;
+        // Page switch (portal turned on, more than one tab shown).
+        let tabs_on = self.tabs_on();
+        if tabs_on {
+            let pages = self.pages();
             let sel = pages.iter().position(|p| *p == self.page).unwrap_or(0);
             let (tx0, tcy) = if nar { (screen.left() + 8.0, row1.bottom() + 6.0 + 15.0) } else { (x + if width >= 1080.0 { 20.0 } else { 12.0 }, cy) };
             let labels: Vec<&str> = pages.iter().map(|p| p.label()).collect();
-            let (hit, r) = w::tabs_tips(ui, Id::unique("pages"), tx0, tcy, &labels, sel, &pages.map(|p| p.key_label()));
+            let keys: Vec<&'static str> = pages.iter().map(|p| p.key_label()).collect();
+            let (hit, r) = w::tabs_tips(ui, Id::unique("pages"), tx0, tcy, &labels, sel, &keys);
             if let Some(i) = hit {
                 self.set_page(&ctx, pages[i]);
             }
@@ -155,7 +157,7 @@ impl App {
             return;
         }
         // Filters: after the brand, or on their own row when narrow.
-        let tabs_h = if self.portal_on() { 6.0 + 30.0 } else { 0.0 };
+        let tabs_h = if tabs_on { 6.0 + 30.0 } else { 0.0 };
         let (fx, fcy) = if nar { (screen.left() + 8.0, row1.bottom() + tabs_h + 6.0 + 13.0) } else { (x + 12.0 + if width >= 1080.0 { 12.0 } else { 0.0 }, cy) };
         let picked = self.shop_filter.and_then(|id| self.model.shops.iter().find(|s| s.id == id)).map(|s| (s.name.clone(), w::shop_color(&s.color)));
         let shop_open = self.menu.is_some_and(|m| m.0 == Menu::Shop);

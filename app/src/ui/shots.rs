@@ -7,7 +7,8 @@
 //! `dialog=new|shops|history|settings`, `entry` (open the first row), `ask=move|delete`,
 //! `menu=shop|sort`, `filter=<shop name>`, `product=new|edit`, `picker=date|time`,
 //! `toasts` (one of each kind), `wait=<seconds>`, `fab` (press the page's floating button),
-//! `scroll=<px>` (scroll the Price list).
+//! `scroll=<px>` (scroll the Price list), `hide=sales+warranty` (the page tabs hidden; empty
+//! shows them all).
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -179,6 +180,10 @@ impl Runner {
                 for (title, kind) in [("#2051 marked as sold", ToastKind::Success), ("#2050 deleted", ToastKind::Delete), ("#2049 unmarked", ToastKind::Info), ("Couldn't save", ToastKind::Error)] {
                     app.toast(ctx, title, ToastOpts { kind, ..Default::default() });
                 }
+            }
+            "hide" => {
+                app.settings.hidden_pages = v.split('+').filter(|s| !s.is_empty()).map(str::to_string).collect();
+                app.save_settings();
             }
             "wait" => self.wait = v.parse().unwrap_or(self.wait),
             // Press the page's floating button (with a short `wait`, catches the search glide).

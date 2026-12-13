@@ -96,13 +96,23 @@ impl Page {
         }
     }
 
-    /// The page's shortcuts: Ctrl + its tab number, or Ctrl + its letter.
-    pub fn keys(self) -> (Key, Key) {
+    /// The name it's stored under in the settings' hidden list.
+    pub fn key(self) -> &'static str {
         match self {
-            Page::Events => (Key::Num1, Key::E),
-            Page::Sales => (Key::Num2, Key::S),
-            Page::Warranty => (Key::Num3, Key::W),
-            Page::Prices => (Key::Num4, Key::P),
+            Page::Events => "events",
+            Page::Sales => "sales",
+            Page::Warranty => "warranty",
+            Page::Prices => "prices",
+        }
+    }
+
+    /// The page's letter shortcut (with Ctrl). Ctrl + a number picks the tab in that place.
+    pub fn letter(self) -> Key {
+        match self {
+            Page::Events => Key::E,
+            Page::Sales => Key::S,
+            Page::Warranty => Key::W,
+            Page::Prices => Key::P,
         }
     }
 
@@ -757,6 +767,25 @@ impl App {
         crate::portal::demo::on() || self.settings.portal.configured()
     }
 
+    /// The pages with a tab, in tab order: Events alone without the portal, otherwise every
+    /// page not hidden in Settings (never none).
+    fn pages(&self) -> Vec<Page> {
+        if !self.portal_on() {
+            return vec![Page::Events];
+        }
+        let v: Vec<Page> = Page::ALL.into_iter().filter(|p| !self.settings.page_hidden(p.key())).collect();
+        if v.is_empty() {
+            vec![Page::Events]
+        } else {
+            v
+        }
+    }
+
+    /// The tab row shows (more than one page to switch between).
+    fn tabs_on(&self) -> bool {
+        self.pages().len() > 1
+    }
+
     fn set_page(&mut self, ctx: &Context, p: Page) {
         if p == self.page {
             return;
@@ -847,21 +876,23 @@ impl App {
         if self.any_dialog() || self.dialog.is_some() {
             return;
         }
-        // Page switching: Ctrl E / S / W / P or Ctrl 1–4, or Ctrl Tab / Ctrl Shift Tab to step through.
+        // Page switching between the shown tabs: Ctrl E / S / W / P, Ctrl + the tab's place
+        // (1, 2, 3…), or Ctrl Tab / Ctrl Shift Tab to step through.
         if self.portal_on() {
+            let pages = self.pages();
             let mut go = None;
-            for p in Page::ALL {
-                let (digit, letter) = p.keys();
-                if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND, digit) | inp.consume_key(Modifiers::COMMAND, letter)) {
-                    go = Some(p);
+            for (i, p) in pages.iter().enumerate() {
+                let digit = [Key::Num1, Key::Num2, Key::Num3, Key::Num4][i];
+                if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND, digit) | inp.consume_key(Modifiers::COMMAND, p.letter())) {
+                    go = Some(*p);
                 }
             }
-            let at = Page::ALL.iter().position(|p| *p == self.page).unwrap_or(0);
-            let n = Page::ALL.len();
+            let at = pages.iter().position(|p| *p == self.page).unwrap_or(0);
+            let n = pages.len();
             if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab)) {
-                go = Some(Page::ALL[(at + n - 1) % n]);
+                go = Some(pages[(at + n - 1) % n]);
             } else if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND, Key::Tab)) {
-                go = Some(Page::ALL[(at + 1) % n]);
+                go = Some(pages[(at + 1) % n]);
             }
             if let Some(p) = go {
                 ctx.memory_mut(|m| {
@@ -1027,13 +1058,15 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.keys(&ctx);
         let screen = ctx.content_rect();
-        let top_h = topbar::height(screen.width(), self.portal_on(), self.page == Page::Events);
+        // A hidden page (or a portal page with the portal gone) hands over to the first shown tab.
+        let pages = self.pages();
+        if !pages.contains(&self.page) {
+            self.set_page(&ctx, pages[0]);
+        }
+        let top_h = topbar::height(screen.width(), self.tabs_on(), self.page == Page::Events);
         let panel = egui::Rect::from_min_max(egui::pos2(screen.left() + 8.0, screen.top() + top_h), egui::pos2(screen.right() - 8.0, screen.bottom() - 8.0));
         self.backdrop.paint(ui.painter(), screen, panel);
         self.topbar(ui, screen, top_h);
-        if !self.portal_on() && self.page != Page::Events {
-            self.page = Page::Events;
-        }
         match self.page {
             Page::Events if self.ready => {
                 if self.model.rows.is_empty() {
