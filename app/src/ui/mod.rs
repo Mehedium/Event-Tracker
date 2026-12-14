@@ -222,6 +222,8 @@ impl Then {
 enum Menu {
     Shop,
     Sort,
+    /// Right-click on a row's shop badge: show only that shop.
+    Pill(i64),
 }
 
 pub struct App {

@@ -155,13 +155,14 @@ impl App {
         let c = pos2(from.center().x + (to.center().x - from.center().x) * gx, from.center().y + (to.center().y - from.center().y) * gy);
         let size = from.size() + (to.size() - from.size()) * stretch;
         let r = Rect::from_center_size(c, size);
-        let rad = (SIZE / 2.0 + (8.0 - SIZE / 2.0) * stretch).min(r.height() / 2.0);
+        let rad = (SIZE / 2.0 + (to.height() / 2.0 - SIZE / 2.0) * stretch).min(r.height() / 2.0);
         let mut p = ctx.layer_painter(LayerId::new(Order::Middle, Id::unique("fab-glide")));
         p.multiply_opacity(fade);
         let lift = 1.0 - skin;
         paint::shadow(&p, r, rad, 6.0 * lift + 1.0, 18.0 * lift + 2.0, -4.0 * lift, k.accent_a(0.40 * lift));
-        w::fill(&p, r, rad, theme::lerp(k.accent_solid, k.input_bg, skin));
-        w::ring(&p, r, rad, 1.0, theme::lerp(rgba(255, 255, 255, 0.08), k.accent, skin));
+        w::fill(&p, r, rad, theme::lerp(k.accent_solid, paint::neu_colors().0, skin));
+        paint::neu_hollow(&p, r, rad, 5.0, skin);
+        w::ring(&p, r, rad, 1.0, theme::lerp(rgba(255, 255, 255, 0.08), k.accent_a(0.45), skin));
         let ic = pos2(r.center().x + (r.left() + 17.0 - r.center().x) * stretch, r.center().y);
         w::icon(&p, ic, 22.0 + (14.0 - 22.0) * stretch, Icon::Search, theme::lerp(k.accent_contrast, k.text_tertiary, skin));
     }

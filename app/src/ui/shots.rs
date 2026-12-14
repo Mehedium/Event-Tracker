@@ -158,7 +158,8 @@ impl Runner {
                 }
             }
             "menu" => {
-                app.menu = Some((if v == "sort" { Menu::Sort } else { Menu::Shop }, now));
+                let pill = app.view.first().map(|r| r.ev.shop_id).filter(|_| v == "pill");
+                app.menu = Some((if let Some(id) = pill { Menu::Pill(id) } else if v == "sort" { Menu::Sort } else { Menu::Shop }, now));
                 app.menu_anchor = if v == "sort" { app.sort_btn_rect } else { app.shop_btn_rect };
                 app.menu_list = super::shoplist::ShopList::new("menu-shops");
             }

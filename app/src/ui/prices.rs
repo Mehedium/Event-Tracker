@@ -10,7 +10,7 @@ use egui::{pos2, vec2, Align, Context, Id, Key, Layout, Modifiers, Rect, Sense, 
 use super::dialogs::{field_error, field_label};
 use super::icons::Icon;
 use super::overlay::{self, ModalSpec, Phase};
-use super::paint::{self, Glass};
+use super::paint;
 use super::portal_ui::{ago, money, PThen};
 use super::theme::{self, font, num, size, t};
 use super::widgets::{self as w, Btn, Input, Kind, TbBtn};
@@ -22,7 +22,7 @@ const ROW_H: f32 = 46.0;
 const HEAD_H: f32 = 32.0;
 /// Smallest tile side; tiles grow to fill the row.
 const TILE: f32 = 138.0;
-const GAP: f32 = 12.0;
+const GAP: f32 = 16.0;
 /// A price while prices are hidden.
 const HIDDEN: &str = "••••";
 const SORTS: [&str; 4] = ["Brand A–Z", "Price: low to high", "Price: high to low", "Recently updated"];
@@ -446,7 +446,7 @@ impl App {
             // What was searched before is selected, so typing starts a new search.
             w::set_cursor(ui, sid, self.pl.q.chars().count(), true);
         }
-        let so = Input::new(sid, &mut self.pl.q).placeholder("Search").icon(Icon::Search).show_at(ui, sr);
+        let so = Input::new(sid, &mut self.pl.q).neu().placeholder("Search").icon(Icon::Search).show_at(ui, sr);
         let search_focused = so.resp.has_focus();
         self.pl.search_rect = Some(sr);
         if so.changed {
@@ -1058,18 +1058,16 @@ impl App {
                 };
                 let resp = ui.interact(tr, Id::unique(("pl-tile", &key)), Sense::click());
                 let open = matches!(tile, Tile::Item(i) if quick_id.as_deref() == Some(pm.prices[*i].id.as_str()));
-                let h = w::anim(ui, resp.id.with("h"), resp.hovered() || open, w::T_FAST);
                 let press = w::anim(ui, resp.id.with("p"), resp.is_pointer_button_down_on(), w::T_INSTANT);
-                let lifted = tr.translate(vec2(0.0, dy - 2.0 * h)).shrink(press * 1.5);
+                let lifted = tr.translate(vec2(0.0, dy)).shrink(press);
                 let mut pt = ui.painter().clone();
                 pt.multiply_opacity(alpha);
-                let shapes = paint::glass_shapes(pt.pixels_per_point(), lifted, 14.0, Glass::Tile((h * 255.0) as u8), 1.0);
-                pt.add(egui::Shape::Vec(shapes));
-                if h > 0.0 {
-                    w::fill(&pt, lifted, 14.0, theme::fade(k.state_hover, h));
-                }
+                // Raised, rising under the pointer; pressed or open, it sinks into the panel.
+                let hv = w::anim(ui, resp.id.with("hv"), resp.hovered() && !open, w::T_FAST);
+                let sunk = w::anim(ui, resp.id.with("sunk"), open || resp.is_pointer_button_down_on(), w::T_BASE);
+                paint::neu_tile(&pt, lifted, 16.0, hv, sunk);
                 if open {
-                    w::ring(&pt, lifted, 14.0, 1.5, k.accent_a(0.7));
+                    w::ring(&pt, lifted, 16.0, 1.0, k.accent_a(0.45));
                 }
                 let inner = lifted.shrink(14.0);
                 match tile {

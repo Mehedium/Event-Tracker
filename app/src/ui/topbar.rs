@@ -21,7 +21,7 @@ pub fn narrow(width: f32) -> bool {
 /// Narrow, each gets a row of its own under the brand and tools.
 pub fn height(width: f32, tabs: bool, filters: bool) -> f32 {
     if narrow(width) {
-        8.0 + 34.0 + if tabs { 6.0 + 30.0 } else { 0.0 } + if filters { 6.0 + 26.0 } else { 0.0 } + 8.0
+        8.0 + 34.0 + if tabs { 6.0 + 34.0 } else { 0.0 } + if filters { 6.0 + 26.0 } else { 0.0 } + 8.0
     } else {
         52.0
     }
@@ -105,10 +105,10 @@ impl App {
         if tabs_on {
             let pages = self.pages();
             let sel = pages.iter().position(|p| *p == self.page).unwrap_or(0);
-            let (tx0, tcy) = if nar { (screen.left() + 8.0, row1.bottom() + 6.0 + 15.0) } else { (x + if width >= 1080.0 { 20.0 } else { 12.0 }, cy) };
+            let (tx0, tcy) = if nar { (screen.left() + 8.0, row1.bottom() + 6.0 + 17.0) } else { (x + if width >= 1080.0 { 20.0 } else { 12.0 }, cy) };
             let labels: Vec<&str> = pages.iter().map(|p| p.label()).collect();
             let keys: Vec<&'static str> = pages.iter().map(|p| p.key_label()).collect();
-            let (hit, r) = w::tabs_tips(ui, Id::unique("pages"), tx0, tcy, &labels, sel, &keys);
+            let (hit, r) = w::tabs_neu(ui, Id::unique("pages"), tx0, tcy, &labels, sel, &keys);
             if let Some(i) = hit {
                 self.set_page(&ctx, pages[i]);
             }
@@ -157,7 +157,7 @@ impl App {
             return;
         }
         // Filters: after the brand, or on their own row when narrow.
-        let tabs_h = if tabs_on { 6.0 + 30.0 } else { 0.0 };
+        let tabs_h = if tabs_on { 6.0 + 34.0 } else { 0.0 };
         let (fx, fcy) = if nar { (screen.left() + 8.0, row1.bottom() + tabs_h + 6.0 + 13.0) } else { (x + 12.0 + if width >= 1080.0 { 12.0 } else { 0.0 }, cy) };
         let picked = self.shop_filter.and_then(|id| self.model.shops.iter().find(|s| s.id == id)).map(|s| (s.name.clone(), w::shop_color(&s.color)));
         let shop_open = self.menu.is_some_and(|m| m.0 == Menu::Shop);
@@ -212,6 +212,26 @@ impl App {
                     };
                     let s = self.sort;
                     self.set_filter(f, s);
+                } else if out.dismiss {
+                    self.menu = None;
+                }
+            }
+            Menu::Pill(shop) => {
+                let only = self.shop_filter != Some(shop);
+                let name = self.model.shops.iter().find(|s| s.id == shop).map(|s| s.name.clone()).unwrap_or_default();
+                let label = if only { format!("Show only {name}") } else { "Show all shops".to_string() };
+                let wdt = (w::galley_w_ctx(ctx, &label, font(size::BASE, 400)) + 2.0 * 10.0 + 10.0).clamp(160.0, 280.0);
+                let mut go = false;
+                let out = overlay::popover(ctx, Id::unique("pop-pill"), self.menu_anchor, wdt, at, |ui| {
+                    let (r, resp) = w::menu_row(ui, Id::unique("pill-only"), wdt - 10.0, false);
+                    let g = w::trunc(ui, &label, font(size::BASE, 400), k.text_primary, r.width() - 20.0);
+                    w::put_left(ui.painter(), &g, r.left() + 10.0, r.center().y, k.text_primary);
+                    go = resp.clicked();
+                });
+                if go {
+                    self.menu = None;
+                    let s = self.sort;
+                    self.set_filter(only.then_some(shop), s);
                 } else if out.dismiss {
                     self.menu = None;
                 }

@@ -20,7 +20,7 @@ use super::{App, DialogKind};
 use crate::db::Shop;
 use crate::portal::{model, PCmd, PWrite, Product};
 
-const ROW_H: f32 = 46.0;
+const ROW_H: f32 = 54.0;
 const HEAD_H: f32 = 32.0;
 const STATUS: [&str; 4] = ["Any status", "Unmarked", "Sold", "Returned"];
 
@@ -157,7 +157,7 @@ impl App {
         if std::mem::take(&mut self.wl.focus_search) {
             ctx.memory_mut(|m| m.request_focus(sid));
         }
-        let so = Input::new(sid, &mut self.wl.q).placeholder("Search").icon(Icon::Search).show_at(ui, sr);
+        let so = Input::new(sid, &mut self.wl.q).neu().placeholder("Search").icon(Icon::Search).show_at(ui, sr);
         let search_focused = so.resp.has_focus();
         let shop_open = self.wl.menu.is_some_and(|m| m.0 == WlMenu::Shop);
         let pill = self.wl.shop.as_ref().map(|s| (s.as_str(), shop_color(s)));
@@ -330,22 +330,19 @@ impl App {
                 let mut pt = ui.painter().clone();
                 pt.multiply_opacity(alpha * if pr.pending { 0.7 } else { 1.0 });
                 // Sold rows tint green and returned rows red, so unmarked rows stand out plain.
-                let tint = status_tint(this.effective_status(pr));
-                let prev_tint = i.checked_sub(1).and_then(|j| view.get(j)).and_then(|q| status_tint(this.effective_status(q)));
-                if let Some(c) = tint {
-                    w::fill(&pt, paint_r.shrink2(vec2(0.0, 1.5)), 8.0, c);
+                // The row's card: raised, lifting under the pointer, sunk while picked.
+                let card = paint_r.shrink2(vec2(2.0, 5.0));
+                let hv = w::anim(ui, Id::unique(("wl-rowh", &pr.id)), hovered, w::T_FAST);
+                let sunk = w::anim(ui, Id::unique(("wl-rows", &pr.id)), hl, w::T_BASE);
+                w::neu_row(&pt, card, 1.0, hv, sunk);
+                if let Some(c) = status_tint(this.effective_status(pr)) {
+                    w::fill(&pt, card, 12.0, c);
                 }
                 if hl {
-                    w::fill(&pt, paint_r, 8.0, k.state_selected);
-                    w::ring(&pt, paint_r, 8.0, 1.0, k.state_selected_border);
-                } else if hovered {
-                    w::fill(&pt, paint_r, 8.0, k.state_hover);
+                    w::ring(&pt, card, 12.0, 1.0, k.state_selected_border);
                 }
                 if flash > 0.0 {
-                    w::fill(&pt, paint_r, 8.0, k.accent_a(0.14 * flash));
-                }
-                if i > 0 && !hovered && !hl && tint.is_none() && prev_tint.is_none() {
-                    pt.hline((rr.left() + 12.0)..=(rr.right() - 12.0), rtop + 0.5, Stroke::new(1.0, k.divider));
+                    w::fill(&pt, card, 12.0, k.accent_a(0.14 * flash));
                 }
                 if resp.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
                     acts.push(Act::Highlight(pr.id.clone()));
@@ -375,7 +372,7 @@ impl App {
                 if !narrow && !pr.shop.trim().is_empty() {
                     let pw = c(2).width() - 16.0;
                     let r = Rect::from_center_size(pos2(c(2).center().x, cy), vec2(pw, 22.0));
-                    w::shop_pill_at(ui, &pt, r, pr.shop.trim(), shop_color(&pr.shop));
+                    w::shop_pill_neu(ui, &pt, r, pr.shop.trim(), shop_color(&pr.shop));
                     if w::pill_width(ui, pr.shop.trim()) > pw {
                         let tip = ui.interact(r, Id::unique(("wl-pill", &pr.id)), Sense::hover());
                         w::tip(&tip, pr.shop.trim(), None);
@@ -429,15 +426,15 @@ impl App {
                 let st = this.effective_status(pr);
                 let sc = c(5);
                 let (b1, b2) = (
-                    Btn::new("Sold").sm().kind(if st == "sold" { Kind::Tint(k.success) } else { Kind::Ghost }),
-                    Btn::new("Returned").sm().kind(if st == "returned" { Kind::Tint(k.danger) } else { Kind::Ghost }),
+                    Btn::new("Sold").sm().neu().kind(if st == "sold" { Kind::Tint(k.success) } else { Kind::Ghost }),
+                    Btn::new("Returned").sm().neu().kind(if st == "returned" { Kind::Tint(k.danger) } else { Kind::Ghost }),
                 );
                 // Both as wide as the wider one, for balance.
                 let w1 = b1.measure(ui).max(b2.measure(ui));
                 let w2 = w1;
-                let x0 = sc.center().x - (w1 + 4.0 + w2) / 2.0;
+                let x0 = sc.center().x - (w1 + 8.0 + w2) / 2.0;
                 let r1 = b1.id(("wl-sold", &pr.id)).show_at(ui, Rect::from_min_size(pos2(x0, cy - 13.0), vec2(w1, 26.0)));
-                let r2 = b2.id(("wl-ret", &pr.id)).show_at(ui, Rect::from_min_size(pos2(x0 + w1 + 4.0, cy - 13.0), vec2(w2, 26.0)));
+                let r2 = b2.id(("wl-ret", &pr.id)).show_at(ui, Rect::from_min_size(pos2(x0 + w1 + 8.0, cy - 13.0), vec2(w2, 26.0)));
                 if r1.clicked() {
                     acts.push(Act::Status(pr.clone(), if st == "sold" { "unmarked" } else { "sold" }));
                 }

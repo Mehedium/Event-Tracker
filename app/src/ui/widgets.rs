@@ -201,11 +201,13 @@ pub struct Btn<'a> {
     max_w: Option<f32>,
     id_salt: Option<Id>,
     fg: Option<Color32>,
+    /// Neumorphic: a small raised key; `Kind::Tint` shows it pressed in.
+    neu: bool,
 }
 
 impl<'a> Btn<'a> {
     pub fn new(label: &'a str) -> Self {
-        Btn { label, icon: None, kind: Kind::Normal, small: false, enabled: true, width: None, max_w: None, id_salt: None, fg: None }
+        Btn { label, icon: None, kind: Kind::Normal, small: false, enabled: true, width: None, max_w: None, id_salt: None, fg: None, neu: false }
     }
     pub fn icon(mut self, i: Icon, sz: f32) -> Self {
         self.icon = Some((i, sz));
@@ -213,6 +215,10 @@ impl<'a> Btn<'a> {
     }
     pub fn kind(mut self, k: Kind) -> Self {
         self.kind = k;
+        self
+    }
+    pub fn neu(mut self) -> Self {
+        self.neu = true;
         self
     }
     pub fn sm(mut self) -> Self {
@@ -318,11 +324,23 @@ impl<'a> Btn<'a> {
                 (with_alpha(c, if dark() { 0.30 } else { 0.16 }), with_alpha(c, if dark() { 0.40 } else { 0.24 }), fg)
             }
         };
-        let fg = self.fg.unwrap_or(fg);
+        let fg = self.fg.unwrap_or(if self.neu && self.kind == Kind::Ghost { k.text_secondary } else { fg });
         let mut bgc = theme::lerp(bg, bg_h, h);
         if d > 0.0 && matches!(self.kind, Kind::Normal | Kind::Danger) {
             bgc = theme::lerp(bgc, k.control_bg_pressed, d);
         }
+        if self.neu {
+            // Raised until pressed (or picked), then sunk into the row.
+            let sel = anim(ui, resp.id.with("sel"), matches!(self.kind, Kind::Tint(_)), T_BASE);
+            let press = sel.max(d);
+            let (base, ..) = paint::neu_colors();
+            paint::neu_lift(&p, rect, r, 2.0 + h, 4.0 + 1.5 * h, 1.0 - press);
+            fill(&p, rect, r, base);
+            if let Kind::Tint(c) = self.kind {
+                fill(&p, rect, r, with_alpha(c, if dark() { 0.18 } else { 0.11 } * sel));
+            }
+            paint::neu_hollow(&p, rect, r, 4.0, press);
+        } else {
         match self.kind {
             Kind::Primary => {
                 paint::shadow(&p, rect, r, 4.0, 14.0, -4.0, k.accent_a(0.55));
@@ -352,6 +370,7 @@ impl<'a> Btn<'a> {
                 ring(&p, rect, r, 1.0, k.control_border);
                 top_line(&p, rect, r, k.highlight_top);
             }
+        }
         }
         focus_ring(&p, resp, rect, r);
         // Content, centred.
@@ -492,8 +511,22 @@ pub(super) fn input_box(p: &Painter, rect: Rect, focused: f32, invalid: bool) {
     }
 }
 
+/// A search well pressed into the surface; focus deepens it and adds a soft accent rim.
+pub(super) fn neu_input_box(p: &Painter, rect: Rect, focused: f32) {
+    let k = t();
+    let r = rect.height() / 2.0;
+    let (base, ..) = paint::neu_colors();
+    fill(p, rect, r, base);
+    paint::neu_hollow(p, rect, r, 5.0 + 2.0 * focused, 1.0);
+    if focused > 0.0 {
+        ring(p, rect, r, 1.0, k.accent_a(0.45 * focused));
+    }
+}
+
 pub struct Input<'a> {
     pub id: Id,
+    /// The neumorphic well (page search boxes).
+    pub neu: bool,
     pub value: &'a mut String,
     pub placeholder: &'a str,
     pub icon: Option<Icon>,
@@ -506,7 +539,11 @@ pub struct Input<'a> {
 
 impl<'a> Input<'a> {
     pub fn new(id: Id, value: &'a mut String) -> Self {
-        Input { id, value, placeholder: "", icon: None, invalid: false, password: false, mono: false, trail: 0.0 }
+        Input { id, neu: false, value, placeholder: "", icon: None, invalid: false, password: false, mono: false, trail: 0.0 }
+    }
+    pub fn neu(mut self) -> Self {
+        self.neu = true;
+        self
     }
     pub fn trail(mut self, w: f32) -> Self {
         self.trail = w;
@@ -536,8 +573,12 @@ impl<'a> Input<'a> {
         // Enter is ours (submit), not the field's (which would drop focus).
         let enter = had_focus && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.any());
         let focus_t = anim(ui, self.id.with("f"), had_focus, T_FAST);
-        input_box(ui.painter(), rect, focus_t, self.invalid);
-        let mut x = rect.left() + 10.0;
+        if self.neu {
+            neu_input_box(ui.painter(), rect, focus_t);
+        } else {
+            input_box(ui.painter(), rect, focus_t, self.invalid);
+        }
+        let mut x = rect.left() + if self.neu { 12.0 } else { 10.0 };
         if let Some(i) = self.icon {
             icon(ui.painter(), pos2(x + 7.0, rect.center().y), 14.0, i, k.text_tertiary);
             x += 14.0 + 8.0;
@@ -775,6 +816,10 @@ struct Slide {
 /// it is to `target`, even when the pick changes mid-slide. `origin_x` is the control's left
 /// edge; the slide is kept relative to it, so a control that moves doesn't animate.
 pub fn tab_pill(ui: &Ui, p: &Painter, id: Id, origin_x: f32, target: Rect) {
+    tab_pill_styled(ui, p, id, origin_x, target, false);
+}
+
+fn tab_pill_styled(ui: &Ui, p: &Painter, id: Id, origin_x: f32, target: Rect, neu: bool) {
     let key = id.with("pill");
     let frame = ui.ctx().cumulative_frame_nr();
     let to = (target.left() - origin_x, target.width());
@@ -803,6 +848,11 @@ pub fn tab_pill(ui: &Ui, p: &Painter, id: Id, origin_x: f32, target: Rect) {
     ui.data_mut(|d| d.insert_temp(key, s));
     let (l, w) = at(&s);
     let r = Rect::from_min_size(pos2(origin_x + l, target.top()), vec2(w.max(8.0), target.height()));
+    if neu {
+        // A small raised key sitting in the groove.
+        paint::neu_key(p, r, 7.0);
+        return;
+    }
     if dark() {
         paint::shadow(p, r, 6.0, 1.0, 2.0, 0.0, rgba(0, 0, 0, 0.25));
         fill(p, r, 6.0, t().surface_overlay);
@@ -819,12 +869,27 @@ pub fn tab_pill(ui: &Ui, p: &Painter, id: Id, origin_x: f32, target: Rect) {
 /// Returns the clicked index and the control's rect. `keys`: a shortcut shown in each item's
 /// tooltip (empty for none).
 pub fn tabs_tips(ui: &mut Ui, id: Id, x: f32, cy: f32, items: &[&str], selected: usize, keys: &[&'static str]) -> (Option<usize>, Rect) {
+    tabs_styled(ui, id, x, cy, items, selected, keys, false)
+}
+
+/// The page switch in the neumorphic style: a groove pressed into the surface with the picked
+/// tab as a raised key gliding along it.
+pub fn tabs_neu(ui: &mut Ui, id: Id, x: f32, cy: f32, items: &[&str], selected: usize, keys: &[&'static str]) -> (Option<usize>, Rect) {
+    tabs_styled(ui, id, x, cy, items, selected, keys, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tabs_styled(ui: &mut Ui, id: Id, x: f32, cy: f32, items: &[&str], selected: usize, keys: &[&'static str], neu: bool) -> (Option<usize>, Rect) {
     let k = t();
     let lf = font(size::SM, 500);
     let gs: Vec<Arc<Galley>> = items.iter().map(|l| text(ui, l, lf.clone(), k.text_primary)).collect();
-    let widths: Vec<f32> = gs.iter().map(|g| (12.0 + g.size().x + 12.0).ceil()).collect();
-    let total = 4.0 + widths.iter().sum::<f32>() + 2.0 * (items.len().saturating_sub(1)) as f32;
-    let rect = Rect::from_min_size(pos2(x, cy - 15.0), vec2(total, 30.0));
+    let pad = if neu { 14.0 } else { 12.0 };
+    let (inset, gap, h) = if neu { (4.0, 4.0, 34.0) } else { (2.0, 2.0, 30.0) };
+    let widths: Vec<f32> = gs.iter().map(|g| (pad + g.size().x + pad).ceil()).collect();
+    let total = 2.0 * inset + widths.iter().sum::<f32>() + gap * (items.len().saturating_sub(1)) as f32;
+    // Whole pixels, or the soft edges smear unevenly and the bar looks off-centre.
+    let x = x.round();
+    let rect = Rect::from_min_size(pos2(x, (cy - h / 2.0).round()), vec2(total, h));
     // Tabs shown or hidden (Settings): the bar is laid out afresh, so the pill takes its new
     // place at once instead of gliding across a bar that has already changed under it.
     let sig = items.join("\u{1}");
@@ -834,13 +899,22 @@ pub fn tabs_tips(ui: &mut Ui, id: Id, x: f32, cy: f32, items: &[&str], selected:
     }
     ui.data_mut(|d| d.insert_temp(sig_id, sig));
     let p = ui.painter().clone();
-    fill(&p, rect, 8.0, k.control_bg);
-    ring(&p, rect, 8.0, 1.0, k.control_border);
+    if neu {
+        // The groove lets the colour field through, so it reads as cut into it.
+        let (base, ..) = paint::neu_colors();
+        fill(&p, rect, 11.0, fade(base, 0.55));
+        paint::neu_hollow_even(&p, rect, 11.0, 4.0, 0.9);
+        // An even light rim outside, so the groove's edge weighs the same all round.
+        halo(&p, rect, 11.0, 1.0, theme::fade(paint::neu_colors().1, 0.6));
+    } else {
+        fill(&p, rect, 8.0, k.control_bg);
+        ring(&p, rect, 8.0, 1.0, k.control_border);
+    }
     let mut rects = Vec::with_capacity(items.len());
-    let mut cx = rect.left() + 2.0;
+    let mut cx = rect.left() + inset;
     for w in &widths {
-        rects.push(Rect::from_min_size(pos2(cx, rect.top() + 2.0), vec2(*w, 26.0)));
-        cx += w + 2.0;
+        rects.push(Rect::from_min_size(pos2(cx, rect.top() + inset), vec2(*w, h - 2.0 * inset)));
+        cx += w + gap;
     }
     // Clicks first, so the pill sets off in the same frame as the click. Each tab is known by
     // its label, so its hover and selected shading stay with it when tabs come and go.
@@ -848,7 +922,7 @@ pub fn tabs_tips(ui: &mut Ui, id: Id, x: f32, cy: f32, items: &[&str], selected:
     let clicked = resps.iter().position(|r| r.clicked());
     let shown = clicked.unwrap_or(selected);
     if let Some(target) = rects.get(shown) {
-        tab_pill(ui, &p, id, x, *target);
+        tab_pill_styled(ui, &p, id, x, *target, neu);
     }
     for (i, (g, r)) in gs.iter().zip(&rects).enumerate() {
         let ir = &resps[i];
@@ -858,8 +932,14 @@ pub fn tabs_tips(ui: &mut Ui, id: Id, x: f32, cy: f32, items: &[&str], selected:
         }
         let h = anim(ui, ir.id.with("h"), ir.hovered(), T_FAST);
         let s = anim(ui, ir.id.with("s"), shown == i, T_BASE);
-        let c = theme::lerp(k.text_secondary, k.text_primary, h.max(s));
-        put_center(&p, g, r.center(), c);
+        let c = if neu { theme::lerp(theme::lerp(k.text_tertiary, k.text_primary, h), k.accent, s) } else { theme::lerp(k.text_secondary, k.text_primary, h.max(s)) };
+        if neu {
+            // Capitals sit 1 px above the box's centre: its optical centre, not its geometric one.
+            let g = text(ui, items[i], lf.clone(), c);
+            put_center(&p, &g, r.center() - vec2(0.0, 1.0), c);
+        } else {
+            put_center(&p, g, r.center(), c);
+        }
         focus_ring(&p, ir, *r, 6.0);
     }
     (clicked, rect)
@@ -934,6 +1014,25 @@ pub fn shop_pill_at(ui: &Ui, p: &Painter, rect: Rect, name: &str, color: Color32
     put_center(p, &g, rect.center(), fg);
 }
 
+/// The neumorphic shop badge: a convex pill in the shop's colour, text centred and cut to fit.
+pub fn shop_pill_neu(ui: &Ui, p: &Painter, rect: Rect, name: &str, color: Color32) {
+    let (fg, ..) = pill_colors(color);
+    let (face, deep) = if dark() { (with_alpha(color, 0.22), with_alpha(color, 0.36)) } else { (with_alpha(color, 0.10), with_alpha(color, 0.24)) };
+    paint::neu_convex(p, rect, rect.height() / 2.0, face, deep);
+    let g = trunc(ui, name, font(size::SM, 600), fg, rect.width() - 16.0);
+    put_center(p, &g, rect.center(), fg);
+}
+
+/// The neumorphic row card: raised and soft, lifting a little more under the pointer, sunk
+/// into the panel while picked. `lift` 0..1 (flatter for finished rows), `hover` and `sunk` 0..1.
+pub fn neu_row(p: &Painter, rect: Rect, lift: f32, hover: f32, sunk: f32) {
+    let r = 12.0;
+    let (base, ..) = paint::neu_colors();
+    paint::neu_lift(p, rect, r, 4.0 + 1.5 * hover, 9.0 + 3.0 * hover, lift * (1.0 - sunk));
+    fill(p, rect, r, base);
+    paint::neu_hollow(p, rect, r, 6.0, sunk);
+}
+
 /// The colour for a shop's hex string; unknown → tertiary text.
 pub fn shop_color(s: &str) -> Color32 {
     hex(s).unwrap_or(t().text_tertiary)
@@ -952,6 +1051,10 @@ pub fn menu_row(ui: &mut Ui, id: Id, width: f32, active: bool) -> (Rect, Respons
 /// `.dot`: 9 px colour dot.
 pub fn dot(p: &Painter, center: Pos2, c: Color32) {
     p.circle_filled(center, 4.5, c);
+}
+
+pub fn galley_w_ctx(ctx: &egui::Context, s: &str, f: FontId) -> f32 {
+    ctx.fonts_mut(|x| x.layout_no_wrap(s.to_owned(), f, Color32::WHITE).size().x)
 }
 
 pub fn galley_w(ui: &Ui, s: &str, f: FontId) -> f32 {

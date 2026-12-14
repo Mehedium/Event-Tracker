@@ -284,8 +284,6 @@ pub enum Glass {
     Menu,
     /// `.toast` / `.batchbar` `.glass-strong`: glass-shadow.
     Toast,
-    /// A Price list tile on the panel: a light shadow that deepens with `lift` (hover).
-    Tile(u8),
 }
 
 /// What a frosted surface sees behind it, roughly: the main panel over the canvas.
@@ -328,16 +326,6 @@ pub fn glass_shapes(ppp: f32, rect: Rect, r: f32, kind: Glass, opacity: f32) -> 
                 out.push(shadow_shape(rect, r, 16.0, 36.0, -8.0, o(k.shadow(0.18))));
             }
         }
-        Glass::Tile(lift) => {
-            let l = lift as f32 / 255.0;
-            if dark {
-                out.push(shadow_shape(rect, r, 1.0, 2.0, 0.0, o(rgba(0, 0, 0, 0.22))));
-                out.push(shadow_shape(rect, r, 6.0 + 6.0 * l, 16.0 + 12.0 * l, -4.0, o(rgba(0, 0, 0, 0.22 + 0.2 * l))));
-            } else {
-                out.push(shadow_shape(rect, r, 1.0, 2.0, 0.0, o(k.shadow(0.05))));
-                out.push(shadow_shape(rect, r, 6.0 + 6.0 * l, 16.0 + 12.0 * l, -4.0, o(k.shadow(0.06 + 0.08 * l))));
-            }
-        }
         Glass::Toast => {
             if dark {
                 out.push(shadow_shape(rect, r, 1.0, 1.0, 0.0, o(rgba(0, 0, 0, 0.25))));
@@ -353,13 +341,8 @@ pub fn glass_shapes(ppp: f32, rect: Rect, r: f32, kind: Glass, opacity: f32) -> 
     let [s0, s1, s2] = k.sheen;
     let (top, h) = (rect.top(), rect.height().max(1.0));
     let mid = if dark { 0.38 } else { 0.40 };
-    let see_through = dark && matches!(kind, Glass::Tile(_));
     out.push(rounded_mesh_shape(ppp, rect, r, &|p: Pos2| {
         let y = ((p.y - top) / h).clamp(0.0, 1.0);
-        if see_through {
-            // Dark tiles let the panel's colour through: a faint white wash, brighter on top.
-            return o(rgba(255, 255, 255, 0.075 - 0.04 * y));
-        }
         let a = if y < mid { s0 + (s1 - s0) * y / mid } else { s1 + (s2 - s1) * (y - mid) / (1.0 - mid) };
         o(over(rgba(255, 255, 255, a), fill))
     }));
@@ -378,6 +361,116 @@ pub fn glass_shapes(ppp: f32, rect: Rect, r: f32, kind: Glass, opacity: f32) -> 
         o(c)
     }));
     out
+}
+
+// ── Neumorphic surfaces ─────────────────────────────────────────────────────
+//
+// Soft extruded shapes lit from the top left: a light shadow up-left, a dark one down-right,
+// on a fill close to the panel's own colour. Each level of the UI has its own shadow system so
+// the layers read apart: rows are wide and soft, the things inside them small and crisp.
+
+/// The neumorphic palette for the current theme: (fill, light shadow, dark shadow).
+pub fn neu_colors() -> (Color32, Color32, Color32) {
+    if theme::dark() {
+        (rgba(24, 25, 32, 0.92), rgba(255, 255, 255, 0.055), rgba(0, 0, 0, 0.62))
+    } else {
+        (rgba(243, 244, 248, 0.94), rgba(255, 255, 255, 1.0), rgba(118, 128, 158, 0.34))
+    }
+}
+
+/// A CSS box-shadow with an x and y offset.
+fn shadow_off(rect: Rect, r: f32, off: egui::Vec2, blur: f32, spread: f32, color: Color32) -> Shape {
+    let base = rect.translate(off).expand(spread);
+    let s = Shadow { offset: [0, 0], blur: (blur * 1.6).round().clamp(0.0, 255.0) as u8, spread: 0, color };
+    Shape::from(s.as_shape(base, CornerRadius::same(r.round().clamp(0.0, 255.0) as u8)))
+}
+
+/// The pair of outer shadows that lift a shape: `d` px apart diagonally, `blur` soft, `k` strength.
+pub fn neu_lift(painter: &Painter, rect: Rect, r: f32, d: f32, blur: f32, k: f32) {
+    if k <= 0.0 {
+        return;
+    }
+    let (_, light, dark) = neu_colors();
+    painter.add(shadow_off(rect, r, vec2(-d, -d), blur, 0.0, theme::fade(light, k)));
+    painter.add(shadow_off(rect, r, vec2(d, d), blur, 0.0, theme::fade(dark, k)));
+}
+
+/// Inner shadows (a shape pressed into the surface): dark along the top-left inside edge,
+/// light along the bottom-right, `depth` px deep, `k` strength.
+pub fn neu_hollow(painter: &Painter, rect: Rect, r: f32, depth: f32, k: f32) {
+    hollow(painter, rect, r, depth, k, true);
+}
+
+/// Inner shadows the same depth on every side (no light direction): for a container whose
+/// contents must look centred, such as the tab groove. Any directional light there makes one
+/// edge heavier and the picked tab looks off-centre, however even the gaps are.
+pub fn neu_hollow_even(painter: &Painter, rect: Rect, r: f32, depth: f32, k: f32) {
+    hollow(painter, rect, r, depth, k, false);
+}
+
+fn hollow(painter: &Painter, rect: Rect, r: f32, depth: f32, k: f32, diagonal: bool) {
+    if k <= 0.0 {
+        return;
+    }
+    let (_, light, dark) = neu_colors();
+    let ppp = painter.pixels_per_point();
+    let c = rect.center();
+    let (hw, hh) = (rect.width() / 2.0, rect.height() / 2.0);
+    let n = depth.round().max(1.0) as usize;
+    let mut shapes = Vec::with_capacity(n);
+    for i in 0..n {
+        let f = 1.0 - i as f32 / n as f32;
+        let fall = f.powf(1.6) * k;
+        let ri = rect.shrink(i as f32);
+        shapes.push(rounded_ring_shape(ppp, ri, (r - i as f32).max(0.0), &|p: Pos2| {
+            if !diagonal {
+                return theme::fade(dark, 0.9 * fall);
+            }
+            // -1 at the bottom right, +1 at the top left.
+            let s = (-(p.x - c.x) / hw.max(1.0) - (p.y - c.y) / hh.max(1.0)).clamp(-1.0, 1.0);
+            if s >= 0.0 {
+                theme::fade(dark, (1.5 * s * fall).min(1.0))
+            } else {
+                theme::fade(light, 0.9 * -s * fall)
+            }
+        }));
+    }
+    painter.add(Shape::Vec(shapes));
+}
+
+/// A key resting in a groove (the picked tab): one soft shadow centred under it, the same on
+/// all four sides, so it reads centred in the groove.
+pub fn neu_key(painter: &Painter, rect: Rect, r: f32) {
+    let (fill, _, dark) = neu_colors();
+    painter.add(shadow_off(rect, r, vec2(0.0, 0.0), 2.5, 0.0, theme::fade(dark, 0.7)));
+    painter.rect_filled(rect, CornerRadius::same(r.round().clamp(0.0, 255.0) as u8), theme::with_alpha(fill, 1.0));
+}
+
+/// A neumorphic square (Price list grid): a deep, wide lift with a gently domed face (lighter
+/// at the top left), rising further under the pointer and sinking flat into a hollow while
+/// pressed or open. `hover` and `sunk` 0..1.
+pub fn neu_tile(painter: &Painter, rect: Rect, r: f32, hover: f32, sunk: f32) {
+    let (fill, light, _) = neu_colors();
+    neu_lift(painter, rect, r, 6.0 + 2.0 * hover, 14.0 + 4.0 * hover, 1.0 - sunk);
+    let solid = theme::with_alpha(fill, 1.0);
+    let top = over(theme::fade(light, if theme::dark() { 0.6 } else { 0.55 } * (1.0 - sunk)), solid);
+    let (tl, span) = (rect.left_top(), (rect.width() + rect.height()).max(1.0));
+    rounded_mesh(painter, rect, r, &|p: Pos2| theme::lerp(top, solid, (((p.x - tl.x) + (p.y - tl.y)) / span * 1.6).clamp(0.0, 1.0)));
+    neu_hollow(painter, rect, r, 7.0, sunk);
+}
+
+/// A convex pill in a colour (shop badges): a tight crisp lift, then the colour as a curved
+/// face, lighter at the top left and deeper at the bottom right.
+pub fn neu_convex(painter: &Painter, rect: Rect, r: f32, face: Color32, deep: Color32) {
+    neu_lift(painter, rect, r, 1.5, 2.5, 0.9);
+    let (fill, ..) = neu_colors();
+    let solid = over(face, theme::with_alpha(fill, 1.0));
+    let solid_deep = over(deep, theme::with_alpha(fill, 1.0));
+    let (tl, span) = (rect.left_top(), (rect.width() + rect.height()).max(1.0));
+    rounded_mesh(painter, rect, r, &|p: Pos2| {
+        let u = (((p.x - tl.x) + (p.y - tl.y)) / span).clamp(0.0, 1.0);
+        theme::lerp(solid, solid_deep, u)
+    });
 }
 
 fn piecewise(stops: &[(f32, f32)], x: f32) -> f32 {

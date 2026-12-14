@@ -7,7 +7,9 @@ use super::theme::{self, bangla, fade, font, num, size, t};
 use super::widgets::{self as w, Btn, Check, Kind, TbBtn};
 use super::App;
 
-const ROW_H: f32 = 46.0;
+const ROW_H: f32 = 54.0;
+/// Room between neighbouring row cards (top and bottom of each row slot).
+const CARD_GAP: f32 = 5.0;
 const HEAD_H: f32 = 32.0;
 const MAX_CHIPS: usize = 4;
 
@@ -193,7 +195,6 @@ impl App {
                 let x_ok = p.x >= origin.x + 8.0 && p.x <= origin.x + body.width() - 8.0;
                 (y >= 0.0 && x_ok).then(|| (y / ROW_H) as usize).filter(|&i| i < n)
             });
-            let marked = |i: usize| -> bool { view.get(i).is_some_and(|r| self.highlighted == Some(r.ev.id) || self.checked.contains(&r.ev.id)) };
             for (i, row) in view.iter().enumerate().take(last).skip(first) {
                 let id = row.ev.id;
                 let top = origin.y + 4.0 + i as f32 * ROW_H;
@@ -228,21 +229,19 @@ impl App {
                 let row_resp = ui.interact(rr, Id::unique(("row", id)), Sense::click());
                 let mut painter = ui.painter().clone();
                 painter.multiply_opacity(alpha);
-                // Background.
+                // The row's card: raised, lifting under the pointer, sunk while picked.
+                let card = rr_paint.shrink2(vec2(2.0, CARD_GAP));
+                let hv = w::anim(ui, Id::unique(("rowh", id)), hovered, w::T_FAST);
+                let sunk = w::anim(ui, Id::unique(("rows", id)), hl || ck, w::T_BASE);
+                w::neu_row(&painter, card, if row.done() { 0.55 } else { 1.0 }, hv, sunk);
+                if ck {
+                    w::fill(&painter, card, 12.0, k.accent_a(0.07));
+                }
                 if hl {
-                    w::fill(&painter, rr_paint, 8.0, k.state_selected);
-                    w::ring(&painter, rr_paint, 8.0, 1.0, k.state_selected_border);
-                } else if ck {
-                    w::fill(&painter, rr_paint, 8.0, k.state_selected);
-                } else if hovered {
-                    w::fill(&painter, rr_paint, 8.0, k.state_hover);
+                    w::ring(&painter, card, 12.0, 1.0, k.state_selected_border);
                 }
                 if flash > 0.0 {
-                    w::fill(&painter, rr_paint, 8.0, k.accent_a(0.14 * flash));
-                }
-                // Inset divider above the row, hidden next to a highlight or under the pointer.
-                if i > 0 && !hovered && !hl && !ck && !marked(i - 1) {
-                    painter.hline((rr.left() + 12.0)..=(rr.right() - 12.0), top + 0.5, Stroke::new(1.0, k.divider));
+                    w::fill(&painter, card, 12.0, k.accent_a(0.14 * flash));
                 }
                 if row_resp.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
                     acts.push(RowAct::Highlight(id));
@@ -286,9 +285,17 @@ impl App {
                 if sc.width() > 16.0 {
                     let pw = if cols.narrow { sc.width() - 16.0 } else { 128.0 };
                     let pr = Rect::from_center_size(pos2(sc.center().x, cy), vec2(pw, 22.0));
-                    w::shop_pill_at(ui, &dim, pr, &row.ev.shop_name, w::shop_color(&row.ev.shop_color));
-                    let pt = ui.interact(pr, Id::unique(("pill", id)), Sense::hover());
+                    w::shop_pill_neu(ui, &dim, pr, &row.ev.shop_name, w::shop_color(&row.ev.shop_color));
+                    let pt = ui.interact(pr, Id::unique(("pill", id)), Sense::click());
                     w::tip(&pt, &row.ev.shop_name, None);
+                    if pt.secondary_clicked() {
+                        acts.push(RowAct::ShopMenu(row.ev.shop_id, pr));
+                    } else if pt.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
+                        acts.push(RowAct::Highlight(id));
+                    }
+                    if pt.double_clicked() {
+                        acts.push(RowAct::Open(id, None));
+                    }
                 }
                 // Notes chips.
                 let nc = cols.cell(5, ct, ROW_H);
@@ -302,8 +309,10 @@ impl App {
                     let cid = Id::unique(("chip", id, ci));
                     let resp = ui.interact(cr.intersect(area), cid, Sense::click());
                     let h = w::anim(ui, cid.with("h"), resp.contains_pointer(), w::T_FAST);
-                    w::fill(&cp, *cr, 7.0, theme::lerp(k.control_bg, k.control_bg_hover, h));
-                    w::ring(&cp, *cr, 7.0, 1.0, k.control_border);
+                    // A hollow pressed into the card; it rises a little under the pointer.
+                    let (nb, ..) = super::paint::neu_colors();
+                    w::fill(&cp, *cr, 9.0, nb);
+                    super::paint::neu_hollow(&cp, *cr, 9.0, 4.0, 1.0 - 0.45 * h);
                     let g = w::trunc(ui, &row.chips[ci], font(size::SM, 400), k.text_primary, cr.width() - 20.0);
                     w::put_left(&cp, &g, cr.left() + 10.0, cy, k.text_primary);
                     let full = row.entries.get(ci).map(|e| e.text.as_str()).unwrap_or("");
@@ -367,7 +376,7 @@ impl App {
                 x = tr.left() - 2.0;
                 let br = Rect::from_min_size(pos2(x - bw, cy - 13.0), vec2(bw, 26.0));
                 let label = if cols.narrow { "" } else if done { "Reopen" } else { "Done" };
-                let b = if done { Btn::new(label).icon(Icon::Undo, 14.0) } else { Btn::new(label).icon(Icon::Check, 14.0).kind(Kind::Done) };
+                let b = if done { Btn::new(label).icon(Icon::Undo, 14.0) } else { Btn::new(label).icon(Icon::Check, 14.0).kind(Kind::Done) }.neu();
                 let was = ui.opacity();
                 ui.multiply_opacity(alpha);
                 let resp = b.sm().width(bw).id(("st", id)).show_at(ui, br);
@@ -421,6 +430,10 @@ impl App {
                 });
             }
             RowAct::Open(id, edit) => self.open_entry(ctx, id, edit, false),
+            RowAct::ShopMenu(shop, at) => {
+                self.menu = Some((super::Menu::Pill(shop), now));
+                self.menu_anchor = at;
+            }
             RowAct::ChipClick(id, ci) => {
                 self.chip_click = Some((id, ci, now));
                 self.open_entry(ctx, id, None, false);
@@ -441,6 +454,8 @@ impl App {
 
 enum RowAct {
     Highlight(i64),
+    /// Right-click on a shop badge: the shop and the badge's rect.
+    ShopMenu(i64, Rect),
     Open(i64, Option<usize>),
     ChipClick(i64, usize),
     Toggle(i64),
